@@ -161,6 +161,9 @@ saved the 09:00 sweep.
   and cursor agents have no receipt signal and keep the wait-idle behaviour
   unchanged, which is a supported answer rather than a gap — but it does mean
   the busy-agent problem is untouched for them.
+  *Update 2026-12-02 (drellem2/pogo#294):* pi now has a receipt, from a
+  pogo-owned extension loaded with `-e` (`Provider.SubmitReceiptArgs`). See
+  [pi-submit-receipt-2026-12-02.md](pi-submit-receipt-2026-12-02.md).
 - **The live control is opt-in and skips by default.** It spends tokens and
   needs the machine's Claude credentials. This page is the record that it was
   run and what it said.

@@ -895,6 +895,37 @@ extra_path = ["~/my-node/bin", "/opt/tools/bin"]   # prepended to pogod's PATH
 `POGO_EXTRA_PATH` (colon-separated) overrides the file setting. Entries support
 `~` and `$HOME` expansion and win over every discovered location.
 
+## pi submission receipts (`[agents] pi_receipt_hook`)
+
+pogod confirms a nudge by the harness's own receipt when it can (see
+[confirmed nudge delivery](investigations/confirmed-nudge-delivery-2026-07-29.md)).
+For pi agents the receipt comes from a small extension that ships inside the
+pogo binary. When pogod starts a pi agent it writes the extension to
+`$POGO_HOME/agents/pi-extensions/pogo-submit-receipt.ts` and adds
+`-e <that path>` to the pi command, right after `pi`. Nothing is written into
+the agent's working directory, and there is nothing to install.
+
+The extension records a receipt on pi's `input` event, through
+`pogo hook prompt-submit`. It also writes `<receipt>.loaded` when its session
+starts. That marker is the startup check: until it exists, pogod treats the
+agent as having no receipt and nudges it with wait-idle, as before. A pi that
+is too old, or whose extension API has changed, never writes the marker, so it
+stays on wait-idle; pogod logs that after 60 seconds. The flag rides on the pi
+command line only when the command runs `pi` itself. A wrapper command (an
+`[agents] command` that starts with something else) gets no receipt, and pogod
+logs why.
+
+```toml
+[agents]
+pi_receipt_hook = false   # default true: nudges to pi agents use wait-idle again
+```
+
+Known limit: pi fires `input` when it receives input, before it accepts it
+(earendil-works/pi#12333). A pi receipt means "received", not "accepted".
+Unlike Claude Code, pi does fire `input` for a prompt submitted mid-turn, at
+submit time, so confirm mode can confirm a nudge to a working pi agent. See
+[the calibration](investigations/pi-submit-receipt-2026-12-02.md).
+
 ## Service launcher
 
 `pogo service install` writes a launchd plist (macOS) or systemd unit (Linux)
