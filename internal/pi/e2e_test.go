@@ -125,6 +125,9 @@ func TestPiEndToEnd(t *testing.T) {
 	if _, err := exec.LookPath("pi"); err != nil {
 		t.Skip("pi binary not on PATH")
 	}
+	// The spawn now writes pi's receipt extension and resets a receipt under
+	// POGO_HOME (drellem2/pogo#294); keep both off the developer's ~/.pogo.
+	t.Setenv("POGO_HOME", t.TempDir())
 
 	mock := &mockOpenAI{}
 	srv := httptest.NewServer(mock)

@@ -1807,3 +1807,29 @@ func TestLegacySearchKeysIgnored(t *testing.T) {
 		t.Errorf("IndexRoots = %v, want [/x/dev]", cfg.IndexRoots)
 	}
 }
+
+// TestPiReceiptHookSwitch: [agents] pi_receipt_hook is on by default, and
+// "false" turns it off (drellem2/pogo#294).
+func TestPiReceiptHookSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		body    string
+		wantOff bool
+	}{
+		{"[agents]\n", false},
+		{"[agents]\npi_receipt_hook = true\n", false},
+		{"[agents]\npi_receipt_hook = false\n", true},
+	} {
+		dir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", dir)
+		pogoDir := filepath.Join(dir, "pogo")
+		os.MkdirAll(pogoDir, 0755)
+		os.WriteFile(filepath.Join(pogoDir, "config.toml"), []byte(tc.body), 0644)
+		if got := Load().Agents.PiReceiptHookOff; got != tc.wantOff {
+			t.Errorf("config %q: PiReceiptHookOff = %v, want %v", tc.body, got, tc.wantOff)
+		}
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if Load().Agents.PiReceiptHookOff {
+		t.Error("with no config file the pi receipt hook must be on")
+	}
+}

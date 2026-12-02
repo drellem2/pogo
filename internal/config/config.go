@@ -2475,6 +2475,13 @@ type AgentsConfig struct {
 	// gh #25). Set via [agents] extra_path or POGO_EXTRA_PATH
 	// (list-separator-joined, i.e. colon-separated on unix).
 	ExtraPath []string
+	// PiReceiptHookOff turns off pi's submission-receipt hook ([agents]
+	// pi_receipt_hook = false; on by default). When on, pogod writes a small
+	// pogo-owned extension under POGO_HOME and starts pi agents with
+	// `-e <path>`, so nudges to them are confirmed by receipt rather than sent
+	// with wait-idle (drellem2/pogo#294). Off restores wait-idle for every pi
+	// agent spawned afterwards. Stored inverted so the zero value is the default.
+	PiReceiptHookOff bool
 	// Crew overrides the command template for crew agents.
 	Crew AgentTypeConfig
 	// Polecat overrides the command template for polecat agents.
@@ -4989,6 +4996,8 @@ func parseConfigFileInto(cfg *parsedConfig, path string) error {
 				cfg.Agents.Wake = unquotedVal
 			case "extra_path":
 				cfg.Agents.ExtraPath = parseStringArray(val)
+			case "pi_receipt_hook":
+				cfg.Agents.PiReceiptHookOff = val == "false"
 			}
 		case "agents.crew":
 			switch key {

@@ -45,6 +45,7 @@ import (
 	"github.com/drellem2/pogo/internal/heartwatch"
 	"github.com/drellem2/pogo/internal/midsessionwedge"
 	"github.com/drellem2/pogo/internal/pathenv"
+	"github.com/drellem2/pogo/internal/pi"
 	"github.com/drellem2/pogo/internal/platform/sleep"
 	"github.com/drellem2/pogo/internal/progresswatch"
 	"github.com/drellem2/pogo/internal/project"
@@ -1790,6 +1791,13 @@ Flags:
 		agentRegistry.RegisterProvider(p)
 	}
 	agentRegistry.SetDefaultProvider(cfg.Agents.Provider)
+	// [agents] pi_receipt_hook: the pi -e submission-receipt extension
+	// (drellem2/pogo#294). On unless the config turns it off.
+	pi.SetSubmitReceiptEnabled(!cfg.Agents.PiReceiptHookOff)
+	if cfg.Agents.PiReceiptHookOff {
+		log.Printf("pi submission-receipt hook disabled by [agents] pi_receipt_hook = false; " +
+			"nudges to pi agents use wait-idle")
+	}
 
 	// Install the wake-cycle policy's limit-episode query (mg-8184). This is the
 	// composition root doing the wiring on purpose: internal/agent ASKS

@@ -150,4 +150,11 @@ var Provider = agent.Provider{
 	// which is the exact error this detector exists to prevent. nil keeps pi on
 	// today's behaviour until the record shape is measured.
 	SessionTranscriptGlob: nil,
+
+	// Submission receipts come from a pogo-owned pi extension loaded with
+	// `-e`, not from a hook written into the working directory (see
+	// submitreceipt.go). The receipt counts only once the extension has
+	// written its loaded marker; until then, and for good if it never does,
+	// nudges to this agent use wait-idle.
+	SubmitReceiptArgs: SubmitReceiptArgs,
 }
