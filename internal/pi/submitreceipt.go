@@ -185,6 +185,9 @@ var preflightTimeout = 5 * time.Second
 // preflightTimeoutTTL is how long a timed-out verdict is remembered.
 var preflightTimeoutTTL = 5 * time.Minute
 
+// preflightRuns counts preflight executions (cache misses). Read by tests.
+var preflightRuns atomic.Int64
+
 type preflightVerdict struct {
 	err     error
 	expires time.Time // zero: never
@@ -208,6 +211,7 @@ func preflight(binary, src string) error {
 	if v, ok := preflightCache[key]; ok && (v.expires.IsZero() || time.Now().Before(v.expires)) {
 		return v.err
 	}
+	preflightRuns.Add(1)
 	err, timedOut := runPreflight(resolved)
 	v := preflightVerdict{err: err}
 	if timedOut {

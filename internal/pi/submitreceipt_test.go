@@ -181,30 +181,38 @@ func TestExtensionGuardsItsFactory(t *testing.T) {
 }
 
 // TestPreflightTimeoutIsNotCachedForGood: a preflight cut off by its bound
-// (a slow host, not a broken extension) is retried once its short TTL passes.
+// (a slow host, not a broken extension) is retried once its TTL passes, while
+// within the TTL it is not re-run.
+//
+// Deterministic on a loaded host (the refinery gate failed an earlier version
+// at load 6.5): runs are counted in-process rather than by the stand-in
+// writing a file it may be killed before reaching, and expiry is forced
+// through a seam rather than raced against a wall-clock TTL. The only real
+// timing left is the bound firing, and the stand-in sleeps far past it.
 func TestPreflightTimeoutIsNotCachedForGood(t *testing.T) {
 	t.Setenv("POGO_HOME", t.TempDir())
 	pi.SetSubmitReceiptEnabled(true)
 	pi.ResetPreflightCacheForTest()
-	defer pi.SetPreflightTimeoutsForTest(300*time.Millisecond, 200*time.Millisecond)()
-	dir := t.TempDir()
-	bin, counter := filepath.Join(dir, "pi"), filepath.Join(dir, "runs")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho run >> "+counter+"\nexec sleep 5\n"), 0o755); err != nil {
+	defer pi.SetPreflightTimeoutsForTest(300*time.Millisecond, time.Hour)()
+	bin := filepath.Join(t.TempDir(), "pi")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	hook := []string{"/bin/pogo", "hook", "prompt-submit"}
+	start := pi.PreflightRunsForTest()
+
 	if _, err := pi.SubmitReceiptArgs(bin, hook); err == nil || !strings.Contains(err.Error(), "timed out: true") {
 		t.Fatalf("a hung preflight: got %v, want a timed-out refusal", err)
 	}
 	if _, err := pi.SubmitReceiptArgs(bin, hook); err == nil {
 		t.Fatal("within the TTL the timed-out verdict should still refuse")
 	}
-	if n := runs(t, counter); n != 1 {
+	if n := pi.PreflightRunsForTest() - start; n != 1 {
 		t.Fatalf("within the TTL the preflight ran %d times, want 1", n)
 	}
-	time.Sleep(250 * time.Millisecond)
+	pi.ExpireTimedOutPreflightsForTest()
 	_, _ = pi.SubmitReceiptArgs(bin, hook)
-	if n := runs(t, counter); n != 2 {
+	if n := pi.PreflightRunsForTest() - start; n != 2 {
 		t.Fatalf("after the TTL the preflight was not retried (runs=%d)", n)
 	}
 }

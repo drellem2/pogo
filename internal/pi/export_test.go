@@ -29,3 +29,20 @@ func SetPreflightTimeoutsForTest(timeout, ttl time.Duration) (restore func()) {
 	preflightTimeout, preflightTimeoutTTL = timeout, ttl
 	return func() { preflightTimeout, preflightTimeoutTTL = oldT, oldTTL }
 }
+
+// PreflightRunsForTest reports how many preflights have actually run.
+func PreflightRunsForTest() int64 { return preflightRuns.Load() }
+
+// ExpireTimedOutPreflightsForTest ages every expiring (timed-out) verdict past
+// its TTL, leaving definite verdicts alone, so a test can check expiry without
+// racing a wall-clock TTL on a loaded host.
+func ExpireTimedOutPreflightsForTest() {
+	preflightMu.Lock()
+	defer preflightMu.Unlock()
+	for k, v := range preflightCache {
+		if !v.expires.IsZero() {
+			v.expires = time.Now().Add(-time.Second)
+			preflightCache[k] = v
+		}
+	}
+}
