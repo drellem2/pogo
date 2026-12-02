@@ -233,6 +233,27 @@ type Provider struct {
 	// does not start.
 	SubmitReceiptHook func(dir, hookCommand string) error
 
+	// SubmitReceiptArgs is the argv-carried form of SubmitReceiptHook, for a
+	// harness that loads its hook from a command-line flag rather than from a
+	// file in the agent's working directory (pi: `-e <extension.ts>`,
+	// drellem2/pogo#294). hookArgv is the resolved argv the harness should run
+	// on every submitted prompt. The provider writes whatever it needs into a
+	// location pogo owns (never dir, which may be the user's repository) and
+	// returns the argv elements that load it. pogod inserts them directly after
+	// the harness binary, and only when the command runs Binary itself: a
+	// wrapper command cannot carry the flag, and pogod logs that instead of
+	// guessing where the flag would go.
+	//
+	// A receipt installed this way is UNVERIFIED until the harness proves the
+	// hook loaded, by creating SubmitReceiptLoadedPath(name). Until that file
+	// exists the agent has no receipt signal, so nudges degrade to wait-idle.
+	// A harness that never loads the hook (too old, or its hook API changed)
+	// therefore stays on wait-idle for good, which is what pogo did before.
+	//
+	// When both fields are set, SubmitReceiptHook wins. An error means "no
+	// receipt for this spawn", exactly as for SubmitReceiptHook.
+	SubmitReceiptArgs func(hookArgv []string) ([]string, error)
+
 	// MailRecipientHook installs this harness's post-tool hook for warning an
 	// agent that a mail it just sent named a recipient nobody is home to read.
 	// dir is the agent's working directory; hookCommand is the fully resolved

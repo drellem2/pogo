@@ -18,19 +18,51 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 )
 
+// receiptInstall is what installReceiptHook hands back to a spawn.
+type receiptInstall struct {
+	// file is the receipt file the hook appends to, or "" when this agent has
+	// no receipt signal at all.
+	file string
+	// loaded is non-empty for an argv-carried hook (Provider.SubmitReceiptArgs):
+	// the marker the harness creates once the hook has loaded. The receipt
+	// counts only once it exists. Empty means the receipt counts from spawn.
+	loaded string
+	// command is the command to exec: the input command, plus the hook's argv
+	// when the provider carries its hook on the command line.
+	command []string
+}
+
 // installReceiptHook asks the provider to install its prompt-submission hook
-// into the agent's working directory and returns the receipt file the hook will
-// write to, or "" when no signal is available (no provider, no hook for this
-// provider, no resolvable pogo binary, or the install failed).
+// and returns the receipt file the hook will write to, or "" when no signal is
+// available (no provider, no hook for this provider, no resolvable pogo binary,
+// or the install failed).
+//
+// A provider with SubmitReceiptHook installs into the agent's working
+// directory. A provider with SubmitReceiptArgs installs into a pogo-owned
+// location and returns argv, which is inserted after the harness binary in the
+// returned command. command is never mutated.
 //
 // A returned path is also RESET: any receipt left by a previous agent of the
 // same name is removed, so the count a nudge compares against belongs to the
 // live process.
-func installReceiptHook(p *Provider, name, dir string) string {
-	if p == nil || p.SubmitReceiptHook == nil || name == "" {
-		return ""
+func installReceiptHook(p *Provider, name, dir string, command []string) receiptInstall {
+	out := receiptInstall{command: command}
+	if p == nil || name == "" || (p.SubmitReceiptHook == nil && p.SubmitReceiptArgs == nil) {
+		return out
+	}
+
+	// An argv-carried hook rides on the harness's own command line. A command
+	// that does not run the harness binary directly (a wrapper script, a test
+	// stand-in) gives the flag nowhere to go. Say so rather than guess.
+	viaArgs := p.SubmitReceiptHook == nil
+	if viaArgs && (len(command) == 0 || filepath.Base(command[0]) != p.Binary) {
+		log.Printf("agent %s: command does not run %s directly, so the %s submission-receipt "+
+			"hook cannot be passed on its command line (nudges fall back to wait-idle delivery)",
+			name, p.Binary, p.ID)
+		return out
 	}
 
 	// No binary to run means the hook would be installed and never fire, and a
@@ -41,22 +73,100 @@ func installReceiptHook(p *Provider, name, dir string) string {
 	if bin == "" {
 		log.Printf("agent %s: no pogo binary on PATH; skipping submission-receipt hook "+
 			"(nudges fall back to wait-idle delivery)", name)
-		return ""
+		return out
 	}
 
 	receipt := SubmitReceiptPath(name)
 	if err := ResetReceipt(receipt); err != nil {
 		log.Printf("agent %s: could not reset submission receipt %s: %v "+
 			"(nudges fall back to wait-idle delivery)", name, receipt, err)
-		return ""
+		return out
 	}
 
-	if err := p.SubmitReceiptHook(dir, bin+" hook prompt-submit"); err != nil {
+	if !viaArgs {
+		if err := p.SubmitReceiptHook(dir, bin+" hook prompt-submit"); err != nil {
+			log.Printf("agent %s: could not install submission-receipt hook: %v "+
+				"(nudges fall back to wait-idle delivery)", name, err)
+			return out
+		}
+		out.file = receipt
+		return out
+	}
+
+	args, err := p.SubmitReceiptArgs([]string{bin, "hook", "prompt-submit"})
+	if err != nil {
 		log.Printf("agent %s: could not install submission-receipt hook: %v "+
 			"(nudges fall back to wait-idle delivery)", name, err)
-		return ""
+		return out
 	}
-	return receipt
+	out.file = receipt
+	out.loaded = SubmitReceiptLoadedPath(name)
+	out.command = insertHookArgs(command, args)
+	return out
+}
+
+// insertHookArgs returns command with args inserted directly after the binary.
+// It is idempotent: a command that already carries args there (a restart
+// re-execs the command its first spawn built) is returned as a copy, unchanged.
+func insertHookArgs(command, args []string) []string {
+	if len(args) == 0 || len(command) == 0 {
+		return append([]string(nil), command...)
+	}
+	if len(command) >= 1+len(args) {
+		same := true
+		for i, a := range args {
+			if command[1+i] != a {
+				same = false
+				break
+			}
+		}
+		if same {
+			return append([]string(nil), command...)
+		}
+	}
+	out := make([]string, 0, len(command)+len(args))
+	out = append(out, command[0])
+	out = append(out, args...)
+	return append(out, command[1:]...)
+}
+
+// receiptLoadTimeout bounds the startup check of an argv-carried receipt
+// hook. pi renders in ~1.5s, but its first-ever run downloads helper binaries
+// before the session starts, so the bound is generous. It only decides when
+// the check gives up and says so in the log: a marker that appears later still
+// turns the receipt signal on (hasReceiptSignal reads it directly).
+var receiptLoadTimeout = 60 * time.Second
+
+// startReceiptLoadCheck is the startup check for an argv-carried receipt hook
+// (pi's -e extension, drellem2/pogo#294). It waits for the harness to create
+// the loaded marker and logs the verdict either way, so "this pi agent's
+// nudges are confirmed" and "this one fell back to wait-idle" are both written
+// down. A no-op for an agent with no receipt or a settings-file hook.
+func (a *Agent) startReceiptLoadCheck() {
+	if a.receiptFile == "" || a.receiptLoaded == "" {
+		return
+	}
+	a.GoSafe("agent.receiptLoadCheck", func() {
+		deadline := time.Now().Add(receiptLoadTimeout)
+		for {
+			if a.hasReceiptSignal() {
+				log.Printf("agent %s: submission-receipt hook loaded (%s); nudges are confirmed by receipt",
+					a.Name, a.receiptLoaded)
+				return
+			}
+			if !time.Now().Before(deadline) {
+				log.Printf("agent %s: submission-receipt hook did not report loading within %s "+
+					"(no %s): the harness may be too old or its extension API may have changed. "+
+					"Nudges fall back to wait-idle delivery", a.Name, receiptLoadTimeout, a.receiptLoaded)
+				return
+			}
+			select {
+			case <-a.done:
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	})
 }
 
 // pogoBinaryPath resolves the `pogo` CLI the harness hook will invoke.

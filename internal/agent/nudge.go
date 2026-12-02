@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"time"
 
@@ -420,8 +421,23 @@ func (a *Agent) MidTurn() bool {
 // a hook that was never installed and a hook that has fired zero times look
 // identical on disk, and escalating against the first would resend a message
 // the agent received perfectly well.
+//
+// For an argv-carried hook (pi's -e extension) it is true only once the
+// harness has proved the hook loaded by creating the loaded marker. Before
+// that, and for good if the marker never appears, the agent is treated
+// exactly as one with no hook: wait-idle delivery, and no mid-session judging.
 func (a *Agent) hasReceiptSignal() bool {
-	return a.receiptFile != ""
+	if a.receiptFile == "" {
+		return false
+	}
+	if a.receiptLoaded == "" || a.receiptVerified.Load() {
+		return true
+	}
+	if _, err := os.Stat(a.receiptLoaded); err != nil {
+		return false
+	}
+	a.receiptVerified.Store(true)
+	return true
 }
 
 // ReceiptFile returns where this agent's harness records the prompts it

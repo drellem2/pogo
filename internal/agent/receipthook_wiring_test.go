@@ -173,7 +173,7 @@ func TestInstallReceiptHookDeclinesWhenTheInstallerFails(t *testing.T) {
 		ID:                "fake",
 		SubmitReceiptHook: func(dir, hookCommand string) error { return os.ErrPermission },
 	}
-	if got := installReceiptHook(provider, "declined", t.TempDir()); got != "" {
+	if got := installReceiptHook(provider, "declined", t.TempDir(), []string{"fake"}).file; got != "" {
 		t.Fatalf("a failed install must yield no receipt path, got %q", got)
 	}
 }

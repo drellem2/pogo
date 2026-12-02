@@ -173,6 +173,16 @@ type Agent struct {
 	// Immutable after construction; safe to read without a.mu.
 	receiptFile string
 
+	// receiptLoaded is the marker an argv-carried receipt hook creates once the
+	// harness has loaded it (Provider.SubmitReceiptArgs). Empty means the
+	// receipt counts from spawn (Claude's settings-file hook). Non-empty means
+	// it counts only once the marker exists: until then hasReceiptSignal is
+	// false and nudges use wait-idle. Immutable after construction.
+	receiptLoaded string
+	// receiptVerified latches the first time receiptLoaded is seen to exist,
+	// so the confirm path stops stat-ing it.
+	receiptVerified atomic.Bool
+
 	// spawnEnv is the caller-supplied SpawnRequest.Env this agent was started
 	// with, carried so Respawn re-applies it (drellem2/pogo#165). Without it a
 	// restarted agent silently shed every per-spawn variable — including the
@@ -1287,15 +1297,19 @@ func (r *Registry) Spawn(req SpawnRequest) (*Agent, error) {
 		log.Printf("agent %s: delivering initial prompt via argv (provider %q)", req.Name, provider.ID)
 	}
 
+	// Install the harness's prompt-submission hook and tell the hook process
+	// where to append. "" means this agent cannot prove delivery, and nudges to
+	// it fall back to wait-idle (see receipthook.go). A provider that carries
+	// its hook on the command line (pi's `-e`) gets it added to command here,
+	// so it runs before the command is built.
+	receipt := installReceiptHook(provider, req.Name, req.Dir, command)
+	command = receipt.command
+	receiptFile := receipt.file
+
 	cmd := exec.Command(command[0], command[1:]...)
 	if req.Dir != "" {
 		cmd.Dir = req.Dir
 	}
-
-	// Install the harness's prompt-submission hook and tell the hook process
-	// where to append. "" means this agent cannot prove delivery, and nudges to
-	// it fall back to wait-idle (see receipthook.go).
-	receiptFile := installReceiptHook(provider, req.Name, req.Dir)
 
 	// And the harness's post-tool hook, which is what lets a send to an agent
 	// nobody is running stop looking exactly like a send to a live one
@@ -1371,6 +1385,7 @@ func (r *Registry) Spawn(req SpawnRequest) (*Agent, error) {
 		nudge:          nudge,
 		provider:       provider,
 		receiptFile:    receiptFile,
+		receiptLoaded:  receipt.loaded,
 		spawnEnv:       append([]string(nil), req.Env...),
 		baseEnv:        append([]string(nil), req.BaseEnv...),
 		promptSource:   req.PromptSource,
@@ -1415,6 +1430,9 @@ func (r *Registry) Spawn(req SpawnRequest) (*Agent, error) {
 
 	// Start process reaper — waits for exit, fires onExit callback
 	a.GoSafe("agent.waitAndHandle", func() { r.waitAndHandle(a) })
+
+	// Verify an argv-carried receipt hook actually loaded (pi's -e extension).
+	a.startReceiptLoadCheck()
 
 	r.agents[req.Name] = a
 	log.Printf("agent %s: spawned pid=%d type=%s proc=%s", req.Name, a.PID, req.Type, procName)
@@ -1919,15 +1937,20 @@ func (r *Registry) respawn(name string, gen uint64, checkGen bool) (*Agent, erro
 
 	old.Cleanup()
 
-	cmd := exec.Command(command[0], command[1:]...)
-	if old.Dir != "" {
-		cmd.Dir = old.Dir
-	}
 	// A restart is a new process with a new prompt history, so the receipt is
 	// re-installed and reset: the counts the old process accumulated belong to
 	// a harness that no longer exists, and comparing against them would make
 	// the first nudge after a restart wait on a number that can never move.
-	receiptFile := installReceiptHook(old.provider, old.Name, old.Dir)
+	// old.Command already carries an argv-carried hook's flag from the first
+	// spawn; insertHookArgs does not add it twice.
+	receipt := installReceiptHook(old.provider, old.Name, old.Dir, command)
+	command = receipt.command
+	receiptFile := receipt.file
+
+	cmd := exec.Command(command[0], command[1:]...)
+	if old.Dir != "" {
+		cmd.Dir = old.Dir
+	}
 	installMailRecipientHook(old.provider, old.Name, old.Dir)
 
 	// Same catalogue as the spawn path — a restart that injected a different
@@ -1990,6 +2013,7 @@ func (r *Registry) respawn(name string, gen uint64, checkGen bool) (*Agent, erro
 		nudge:          nudge,
 		provider:       provider,
 		receiptFile:    receiptFile,
+		receiptLoaded:  receipt.loaded,
 		spawnEnv:       old.spawnEnv,
 		baseEnv:        old.baseEnv,
 		promptSource:   old.promptSource,
@@ -2004,6 +2028,7 @@ func (r *Registry) respawn(name string, gen uint64, checkGen bool) (*Agent, erro
 
 	a.GoSafe("agent.readOutput", a.readOutput)
 	a.GoSafe("agent.waitAndHandle", func() { r.waitAndHandle(a) })
+	a.startReceiptLoadCheck()
 
 	if err := a.startListener(); err != nil {
 		log.Printf("agent %s: attach listener failed on respawn: %v", a.Name, err)

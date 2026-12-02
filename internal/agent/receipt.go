@@ -42,6 +42,13 @@ func SubmitReceiptPath(name string) string {
 	return filepath.Join(ReceiptDir(), name+".submits")
 }
 
+// SubmitReceiptLoadedPath returns the marker an argv-carried receipt hook
+// creates once the harness has loaded it (see Provider.SubmitReceiptArgs). The
+// pi extension writes it on session_start; pogod never writes it.
+func SubmitReceiptLoadedPath(name string) string {
+	return SubmitReceiptPath(name) + ".loaded"
+}
+
 // RecordSubmit appends one submission record to path. Called from the harness
 // hook process (`pogo hook prompt-submit`), never from pogod.
 func RecordSubmit(path string) error {
@@ -98,8 +105,12 @@ func ResetReceipt(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	// The loaded marker goes with it: a marker left by the previous process
+	// would vouch for a hook the new process may never load.
+	for _, p := range []string{path, path + ".loaded"} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }
