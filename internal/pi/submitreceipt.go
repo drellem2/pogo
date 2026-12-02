@@ -19,14 +19,20 @@ package pi
 // returns the argv that loads it (Provider.SubmitReceiptArgs).
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/drellem2/pogo/internal/agent"
 )
@@ -69,6 +75,10 @@ func ExtensionPath() string {
 	return filepath.Join(ExtensionDir(), ExtensionFileName)
 }
 
+// extensionSource is the extension text pogod renders. A variable so the live
+// fallback test can substitute a drifted extension (export_test.go).
+var extensionSource = submitReceiptSource
+
 // RenderExtension returns submitreceipt.ts with the hook argv filled in.
 func RenderExtension(hookArgv []string) (string, error) {
 	if len(hookArgv) == 0 {
@@ -78,20 +88,21 @@ func RenderExtension(hookArgv []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("encode hook argv: %w", err)
 	}
-	if strings.Count(submitReceiptSource, hookArgvPlaceholder) != 1 {
+	if strings.Count(extensionSource, hookArgvPlaceholder) != 1 {
 		return "", errors.New("embedded pi receipt extension has no single hook placeholder")
 	}
-	return strings.Replace(submitReceiptSource, hookArgvPlaceholder, string(enc), 1), nil
+	return strings.Replace(extensionSource, hookArgvPlaceholder, string(enc), 1), nil
 }
 
-// SubmitReceiptArgs writes the receipt extension under $POGO_HOME and returns
-// the argv that loads it: `-e <path>`. It is pi.Provider.SubmitReceiptArgs.
+// SubmitReceiptArgs writes the receipt extension under $POGO_HOME, checks that
+// binary loads it (preflight, below), and returns the argv that loads it:
+// `-e <path>`. It is pi.Provider.SubmitReceiptArgs.
 //
 // The file is written to a temp name and renamed into place, so a pi starting
 // at the same moment as another spawn never reads a half-written file. Every
 // spawn rewrites it, which also refreshes the baked-in pogo path after pogod
 // moves.
-func SubmitReceiptArgs(hookArgv []string) ([]string, error) {
+func SubmitReceiptArgs(binary string, hookArgv []string) ([]string, error) {
 	if receiptHookDisabled.Load() {
 		return nil, ErrReceiptHookDisabled
 	}
@@ -99,32 +110,149 @@ func SubmitReceiptArgs(hookArgv []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := writeExtension(src); err != nil {
+		return nil, err
+	}
+	if err := preflight(binary, src); err != nil {
+		return nil, err
+	}
+	return []string{ExtensionFlag, ExtensionPath()}, nil
+}
+
+func writeExtension(src string) error {
 	dir := ExtensionDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("create %s: %w", dir, err)
+		return fmt.Errorf("create %s: %w", dir, err)
 	}
 	tmp, err := os.CreateTemp(dir, ExtensionFileName+".tmp-*")
 	if err != nil {
-		return nil, fmt.Errorf("write pi receipt extension: %w", err)
+		return fmt.Errorf("write pi receipt extension: %w", err)
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.WriteString(src); err != nil {
+	fail := func(err error) error {
 		tmp.Close()
 		os.Remove(tmpName)
-		return nil, fmt.Errorf("write pi receipt extension: %w", err)
+		return fmt.Errorf("write pi receipt extension: %w", err)
+	}
+	if _, err := tmp.WriteString(src); err != nil {
+		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
-		return nil, fmt.Errorf("write pi receipt extension: %w", err)
+		return fail(err)
 	}
 	if err := os.Chmod(tmpName, 0o644); err != nil {
-		os.Remove(tmpName)
-		return nil, fmt.Errorf("write pi receipt extension: %w", err)
+		return fail(err)
 	}
-	path := ExtensionPath()
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := os.Rename(tmpName, ExtensionPath()); err != nil {
 		os.Remove(tmpName)
-		return nil, fmt.Errorf("install pi receipt extension: %w", err)
+		return fmt.Errorf("install pi receipt extension: %w", err)
 	}
-	return []string{ExtensionFlag, path}, nil
+	return nil
+}
+
+// Preflight.
+//
+// pi EXITS at startup when an -e extension fails to load: a factory that
+// throws, a file its loader cannot parse, a missing path (measured on pi
+// 0.80.3: exit 1 in ~0.5s, review of PR #311). The extension guards its own
+// factory, but it cannot guard against a loader change or a pi too old to
+// know -e, and a pi agent that will not start is far worse than one on
+// wait-idle. So before -e goes on any command, pogod runs
+//
+//	<binary> -e <extension> --list-models
+//
+// with POGO_PI_RECEIPT_PROBE set. --list-models loads extensions, prints, and
+// exits in under half a second without starting a session or a model request.
+// pi exits 0 there whether or not the extension loaded, so the verdict is the
+// probe file the extension writes after registering its handlers, never the
+// exit status. No probe file means no -e, and the agent runs on wait-idle.
+//
+// The verdict is cached per (resolved binary, its size and mtime, extension
+// text), so a fleet pays the half-second once per pi install, and upgrading pi
+// re-runs it.
+
+// preflightTimeout bounds one preflight run.
+var preflightTimeout = 20 * time.Second
+
+// ProbeEnv is the variable that puts the extension in preflight mode.
+const ProbeEnv = "POGO_PI_RECEIPT_PROBE"
+
+var (
+	preflightMu    sync.Mutex
+	preflightCache = map[string]error{}
+)
+
+func preflight(binary, src string) error {
+	resolved, key, err := preflightKey(binary, src)
+	if err != nil {
+		return fmt.Errorf("pi receipt extension preflight: %w", err)
+	}
+	preflightMu.Lock()
+	defer preflightMu.Unlock()
+	if verdict, ok := preflightCache[key]; ok {
+		return verdict
+	}
+	verdict := runPreflight(resolved)
+	preflightCache[key] = verdict
+	return verdict
+}
+
+func preflightKey(binary, src string) (string, string, error) {
+	if binary == "" {
+		return "", "", errors.New("no pi binary")
+	}
+	path := binary
+	if !strings.ContainsRune(binary, filepath.Separator) {
+		p, err := exec.LookPath(binary)
+		if err != nil {
+			return "", "", fmt.Errorf("resolve %s: %w", binary, err)
+		}
+		path = p
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve %s: %w", path, err)
+	}
+	fi, err := os.Stat(real)
+	if err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256([]byte(src))
+	return path, fmt.Sprintf("%s|%d|%d|%x", real, fi.Size(), fi.ModTime().UnixNano(), sum), nil
+}
+
+func runPreflight(binary string) error {
+	probe, err := os.CreateTemp(ExtensionDir(), "preflight-*.ok")
+	if err != nil {
+		return fmt.Errorf("pi receipt extension preflight: %w", err)
+	}
+	probePath := probe.Name()
+	probe.Close()
+	os.Remove(probePath)
+	defer os.Remove(probePath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), preflightTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, ExtensionFlag, ExtensionPath(), "--list-models")
+	// A pogo-owned cwd: pi must not pick up a repository's project-local .pi.
+	cmd.Dir = ExtensionDir()
+	// Rooted in os.Environ() so the git ceiling is inherited (gitceiling).
+	// Later entries win in os/exec, so this blanks any inherited receipt path
+	// (the probe must record nothing) and sets the probe file.
+	cmd.Env = append(os.Environ(), "POGO_SUBMIT_RECEIPT=", ProbeEnv+"="+probePath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = 2 * time.Second
+	runErr := cmd.Run()
+
+	if _, err := os.Stat(probePath); err == nil {
+		return nil
+	}
+	msg := strings.TrimSpace(stderr.String())
+	if len(msg) > 300 {
+		msg = msg[len(msg)-300:]
+	}
+	return fmt.Errorf("%s did not load the pi receipt extension in its preflight "+
+		"(%s %s %s --list-models: err=%v, stderr=%q); starting pi WITHOUT -e so the "+
+		"agent starts at all", binary, binary, ExtensionFlag, ExtensionPath(), runErr, msg)
 }

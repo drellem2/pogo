@@ -23,7 +23,7 @@ func argsProvider(installed *[]string) *Provider {
 		ID:     "argsfake",
 		Binary: "sh",
 		Nudge:  DefaultNudgeProfile,
-		SubmitReceiptArgs: func(hookArgv []string) ([]string, error) {
+		SubmitReceiptArgs: func(binary string, hookArgv []string) ([]string, error) {
 			if installed != nil {
 				*installed = hookArgv
 			}
@@ -140,7 +140,7 @@ func TestArgvHookRefusedForAWrapperCommand(t *testing.T) {
 	fakePogoBinary(t)
 	called := false
 	p := argsProvider(nil)
-	p.SubmitReceiptArgs = func([]string) ([]string, error) { called = true; return []string{"-c", "echo ready; cat"}, nil }
+	p.SubmitReceiptArgs = func(string, []string) ([]string, error) { called = true; return []string{"-c", "echo ready; cat"}, nil }
 
 	got := installReceiptHook(p, "wrapped", t.TempDir(), []string{"env", "sh"})
 	if got.file != "" || got.loaded != "" {
@@ -161,7 +161,7 @@ func TestArgvHookInstallErrorYieldsNoSignal(t *testing.T) {
 	t.Setenv("POGO_HOME", t.TempDir())
 	fakePogoBinary(t)
 	p := argsProvider(nil)
-	p.SubmitReceiptArgs = func([]string) ([]string, error) { return nil, errors.New("disabled") }
+	p.SubmitReceiptArgs = func(string, []string) ([]string, error) { return nil, errors.New("disabled") }
 	got := installReceiptHook(p, "off", t.TempDir(), []string{"sh"})
 	if got.file != "" || !reflect.DeepEqual(got.command, []string{"sh"}) {
 		t.Fatalf("failed install: %+v", got)

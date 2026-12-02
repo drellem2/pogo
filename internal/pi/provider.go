@@ -153,8 +153,9 @@ var Provider = agent.Provider{
 
 	// Submission receipts come from a pogo-owned pi extension loaded with
 	// `-e`, not from a hook written into the working directory (see
-	// submitreceipt.go). The receipt counts only once the extension has
-	// written its loaded marker; until then, and for good if it never does,
-	// nudges to this agent use wait-idle.
+	// submitreceipt.go). `-e` is added only after a preflight shows this pi
+	// binary loads the extension (pi exits at startup on one that fails), and
+	// the receipt counts only once the extension has written its loaded
+	// marker. Otherwise nudges to this agent use wait-idle.
 	SubmitReceiptArgs: SubmitReceiptArgs,
 }

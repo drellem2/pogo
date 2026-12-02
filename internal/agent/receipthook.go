@@ -93,7 +93,7 @@ func installReceiptHook(p *Provider, name, dir string, command []string) receipt
 		return out
 	}
 
-	args, err := p.SubmitReceiptArgs([]string{bin, "hook", "prompt-submit"})
+	args, err := p.SubmitReceiptArgs(command[0], []string{bin, "hook", "prompt-submit"})
 	if err != nil {
 		log.Printf("agent %s: could not install submission-receipt hook: %v "+
 			"(nudges fall back to wait-idle delivery)", name, err)

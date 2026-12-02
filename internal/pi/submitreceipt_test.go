@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/drellem2/pogo/internal/pi"
 )
@@ -43,12 +44,45 @@ func TestRenderExtensionBakesTheHookArgv(t *testing.T) {
 	}
 }
 
+// fakePi writes a stand-in pi that appends one line to a counter file per run
+// and then either writes the preflight probe (loads=true, as a pi that loaded
+// the extension would) or fails the way pi 0.80.3 does on a broken extension.
+func fakePi(t *testing.T, loads bool) (bin, counter string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin, counter = filepath.Join(dir, "pi"), filepath.Join(dir, "runs")
+	body := "#!/bin/sh\necho run >> " + counter + "\n"
+	if loads {
+		body += "[ -n \"$" + pi.ProbeEnv + "\" ] && echo ok > \"$" + pi.ProbeEnv + "\"\nexit 0\n"
+	} else {
+		body += "echo 'Error: Failed to load extension' >&2\nexit 1\n"
+	}
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, counter
+}
+
+func runs(t *testing.T, counter string) int {
+	t.Helper()
+	data, err := os.ReadFile(counter)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "run")
+}
+
 func TestSubmitReceiptArgsWritesUnderPogoHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("POGO_HOME", home)
 	pi.SetSubmitReceiptEnabled(true)
+	pi.ResetPreflightCacheForTest()
+	bin, _ := fakePi(t, true)
 
-	args, err := pi.SubmitReceiptArgs([]string{"/bin/pogo", "hook", "prompt-submit"})
+	args, err := pi.SubmitReceiptArgs(bin, []string{"/bin/pogo", "hook", "prompt-submit"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +100,8 @@ func TestSubmitReceiptArgsWritesUnderPogoHome(t *testing.T) {
 	if !strings.Contains(string(data), `["/bin/pogo","hook","prompt-submit"]`) {
 		t.Fatal("written extension does not carry the hook argv")
 	}
-	// Rewriting is safe and leaves no temp files behind.
-	if _, err := pi.SubmitReceiptArgs([]string{"/new/pogo", "hook", "prompt-submit"}); err != nil {
+	// Rewriting is safe and leaves no temp or probe files behind.
+	if _, err := pi.SubmitReceiptArgs(bin, []string{"/new/pogo", "hook", "prompt-submit"}); err != nil {
 		t.Fatal(err)
 	}
 	entries, _ := os.ReadDir(pi.ExtensionDir())
@@ -76,14 +110,72 @@ func TestSubmitReceiptArgsWritesUnderPogoHome(t *testing.T) {
 	}
 }
 
+// TestPreflightFailureLeavesOffTheFlag: a pi that does not load the extension
+// gets an error (so no -e, so it starts), and the error carries pi's stderr.
+func TestPreflightFailureLeavesOffTheFlag(t *testing.T) {
+	t.Setenv("POGO_HOME", t.TempDir())
+	pi.SetSubmitReceiptEnabled(true)
+	pi.ResetPreflightCacheForTest()
+	bin, _ := fakePi(t, false)
+	args, err := pi.SubmitReceiptArgs(bin, []string{"/bin/pogo", "hook", "prompt-submit"})
+	if err == nil {
+		t.Fatalf("a failed preflight returned args %q", args)
+	}
+	if !strings.Contains(err.Error(), "Failed to load extension") || !strings.Contains(err.Error(), "WITHOUT -e") {
+		t.Fatalf("preflight error does not say what happened: %v", err)
+	}
+}
+
+// TestPreflightIsCachedPerBinary: one run per (binary, extension) pair, and a
+// changed binary (a pi upgrade) runs it again.
+func TestPreflightIsCachedPerBinary(t *testing.T) {
+	t.Setenv("POGO_HOME", t.TempDir())
+	pi.SetSubmitReceiptEnabled(true)
+	pi.ResetPreflightCacheForTest()
+	bin, counter := fakePi(t, true)
+	hook := []string{"/bin/pogo", "hook", "prompt-submit"}
+	for i := 0; i < 3; i++ {
+		if _, err := pi.SubmitReceiptArgs(bin, hook); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := runs(t, counter); n != 1 {
+		t.Fatalf("preflight ran %d times for one binary, want 1", n)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(bin, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pi.SubmitReceiptArgs(bin, hook); err != nil {
+		t.Fatal(err)
+	}
+	if n := runs(t, counter); n != 2 {
+		t.Fatalf("a changed binary did not re-run the preflight (runs=%d)", n)
+	}
+}
+
 func TestSubmitReceiptArgsHonoursTheConfigSwitch(t *testing.T) {
 	t.Setenv("POGO_HOME", t.TempDir())
 	pi.SetSubmitReceiptEnabled(false)
 	defer pi.SetSubmitReceiptEnabled(true)
-	if _, err := pi.SubmitReceiptArgs([]string{"/bin/pogo"}); !errors.Is(err, pi.ErrReceiptHookDisabled) {
+	if _, err := pi.SubmitReceiptArgs("pi", []string{"/bin/pogo"}); !errors.Is(err, pi.ErrReceiptHookDisabled) {
 		t.Fatalf("disabled hook: got %v, want ErrReceiptHookDisabled", err)
 	}
 	if _, err := os.Stat(pi.ExtensionPath()); !os.IsNotExist(err) {
 		t.Fatal("a disabled hook still wrote the extension")
+	}
+}
+
+// TestExtensionGuardsItsFactory pins the guards that keep a drifted extension
+// API from making pi exit at startup (PR #311 review round 1).
+func TestExtensionGuardsItsFactory(t *testing.T) {
+	src, err := pi.RenderExtension([]string{"/bin/pogo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`typeof pi.on !== "function"`, "detached: true", "child.unref()", pi.ProbeEnv} {
+		if !strings.Contains(src, want) {
+			t.Errorf("extension lacks %s", want)
+		}
 	}
 }

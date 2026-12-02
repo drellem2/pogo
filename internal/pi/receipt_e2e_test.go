@@ -347,3 +347,188 @@ func waitCond(timeout time.Duration, cond func() bool) bool {
 func waitSettled(a *agent.Agent) {
 	waitCond(30*time.Second, func() bool { return a.IsIdle(2500 * time.Millisecond) })
 }
+
+// livePi is the shared setup for the live fallback tests: a mock model, an
+// isolated pi agent dir, and a registry wired as pogod wires it.
+type livePi struct {
+	reg        *agent.Registry
+	cmd        []string
+	env        []string
+	workDir    string
+	promptFile string
+	agentDir   string
+	mock       *slowMock
+}
+
+func newLivePi(t *testing.T) *livePi {
+	t.Helper()
+	if os.Getenv("POGO_PI_E2E") != "1" {
+		t.Skip("set POGO_PI_E2E=1 to run the live pi receipt tests")
+	}
+	if _, err := exec.LookPath("pi"); err != nil {
+		t.Skip("pi binary not on PATH")
+	}
+	buildPogoNextToTestBinary(t)
+	t.Setenv("POGO_HOME", t.TempDir())
+	pi.SetSubmitReceiptEnabled(true)
+	pi.ResetPreflightCacheForTest()
+
+	mock := &slowMock{start: make(chan struct{}, 1)}
+	srv := httptest.NewServer(mock)
+	t.Cleanup(srv.Close)
+
+	base := t.TempDir()
+	l := &livePi{mock: mock, workDir: filepath.Join(base, "worktree"), agentDir: filepath.Join(base, "pi-agent")}
+	for _, d := range []string{l.workDir, l.agentDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	models := fmt.Sprintf(`{"providers":{"mock":{"baseUrl":%q,"api":"openai-completions","apiKey":"mock","models":[{"id":"mock-1","name":"Mock 1","contextWindow":128000,"maxTokens":16000}]}}}`,
+		srv.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(l.agentDir, "models.json"), []byte(models), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l.promptFile = filepath.Join(base, "prompt.md")
+	if err := os.WriteFile(l.promptFile, []byte("You are a test agent. Reply briefly.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l.env = []string{"PI_CODING_AGENT_DIR=" + l.agentDir}
+
+	reg, err := agent.NewRegistry(agenttest.SocketDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range providers.All() {
+		reg.RegisterProvider(p)
+	}
+	reg.SetCommandConfig(polecatPiConfig{})
+	reg.SetDefaultProvider("claude")
+	t.Cleanup(func() { reg.StopAll(5 * time.Second) })
+	l.reg = reg
+
+	provider, _ := providers.Resolve("pi")
+	cmd, err := agent.ExpandCommand(provider.CommandTemplate, agent.CommandTemplateVars{
+		PromptFile: l.promptFile, AgentName: "fb", AgentType: string(agent.TypePolecat), WorkDir: l.workDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.cmd = append(cmd, "--provider", "mock", "--model", "mock-1", "--no-session")
+	return l
+}
+
+// startsAndStays runs a bare pi with the given -e file under a PTY (through
+// the registry, as a plain command with no provider hooks) and reports whether
+// it is still running after d.
+func (l *livePi) startsAndStays(t *testing.T, name, ext string, d time.Duration) bool {
+	t.Helper()
+	cmd := append([]string{"pi", "-e", ext}, l.cmd[1:]...)
+	a, err := l.reg.Spawn(agent.SpawnRequest{
+		Name: name, Type: agent.TypePolecat, Command: append([]string{"env"}, cmd...),
+		PromptFile: l.promptFile, Dir: l.workDir, Env: l.env,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(d)
+	alive := syscallAlive(a.PID)
+	if !alive {
+		t.Logf("%s exited; output tail:\n%s", name, outputTail(a, 800))
+	}
+	return alive
+}
+
+func syscallAlive(pid int) bool {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return p.Signal(syscallZero) == nil
+}
+
+// TestPiExtensionGuardLive: the shipped extension, handed a drifted pi API by a
+// real pi, does not throw, so pi starts. The control (an unguarded throw) shows
+// the instrument can tell: pi 0.80.3 exits when an extension factory throws.
+func TestPiExtensionGuardLive(t *testing.T) {
+	l := newLivePi(t)
+	dir := t.TempDir()
+	src, err := pi.RenderExtension([]string{"/nonexistent/pogo", "hook", "prompt-submit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shipped := filepath.Join(dir, "shipped.ts")
+	if err := os.WriteFile(shipped, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Three kinds of drift: no on(), on() not a function, and an API object
+	// whose every property access throws.
+	drifted := filepath.Join(dir, "drifted.ts")
+	if err := os.WriteFile(drifted, []byte(`import ext from "./shipped.ts";
+export default function (_pi: any) {
+	ext({});
+	ext({ on: 42 });
+	ext(new Proxy({}, { get() { throw new Error("drifted API"); } }));
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	control := filepath.Join(dir, "control.ts")
+	if err := os.WriteFile(control, []byte(`export default function (pi: any) { pi.nonexistent_on("input", () => {}); }
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if l.startsAndStays(t, "control", control, 8*time.Second) {
+		t.Fatal("control: pi kept running with an extension that throws on load; " +
+			"this pi no longer exits on a failed extension, so this test proves nothing")
+	}
+	t.Log("CALIBRATION: control — an unguarded throwing extension makes pi exit at startup")
+	if !l.startsAndStays(t, "drifted", drifted, 8*time.Second) {
+		t.Fatal("pi exited when the shipped extension was given a drifted API")
+	}
+	t.Log("CALIBRATION: the shipped extension, given three drifted APIs, did not throw; pi is running at 8s")
+}
+
+// TestPiBrokenExtensionFallsBackLive is the fallback the GO terms describe,
+// against a real pi: the extension pogod would load is broken (here, a factory
+// that throws, as an unguarded drifted extension would). The preflight catches
+// it, the spawn leaves -e off, pi starts, and nudges use wait-idle.
+func TestPiBrokenExtensionFallsBackLive(t *testing.T) {
+	l := newLivePi(t)
+	restore := pi.SetExtensionSourceForTest("const HOOK_ARGV: string[] = __POGO_HOOK_ARGV__;\n" +
+		"export default function (pi: any) { pi.nonexistent_on(\"input\", () => {}); }\n")
+	defer restore()
+
+	a, err := l.reg.Spawn(agent.SpawnRequest{
+		Name: "broken", Type: agent.TypePolecat, Command: l.cmd, PromptFile: l.promptFile,
+		Dir: l.workDir, Env: l.env,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range a.Command {
+		if arg == pi.ExtensionFlag {
+			t.Fatalf("a broken extension was still put on the command: %q", a.Command)
+		}
+	}
+	if a.ReceiptFile() != "" {
+		t.Fatalf("a spawn whose extension failed its preflight has a receipt file %q", a.ReceiptFile())
+	}
+	time.Sleep(8 * time.Second)
+	if !syscallAlive(a.PID) {
+		t.Fatalf("pi exited with a broken receipt extension:\n%s", outputTail(a, 1500))
+	}
+	if a.HasReceiptSignal() {
+		t.Fatal("receipt signal on for an agent with no extension")
+	}
+	waitSettled(a)
+	before := l.mock.count()
+	if err := a.NudgeWithMode("Reply with exactly the word PONG", agent.NudgeConfirm, 30*time.Second); err != nil {
+		t.Fatalf("confirm nudge should degrade to wait-idle and deliver: %v\n%s", err, outputTail(a, 1500))
+	}
+	if !waitCond(30*time.Second, func() bool { return l.mock.count() > before }) {
+		t.Fatalf("the wait-idle nudge never reached the model:\n%s", outputTail(a, 1500))
+	}
+	t.Log("CALIBRATION: broken extension -> preflight refused -e, pi started, confirm nudge delivered via wait-idle")
+}

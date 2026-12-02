@@ -236,8 +236,11 @@ type Provider struct {
 	// SubmitReceiptArgs is the argv-carried form of SubmitReceiptHook, for a
 	// harness that loads its hook from a command-line flag rather than from a
 	// file in the agent's working directory (pi: `-e <extension.ts>`,
-	// drellem2/pogo#294). hookArgv is the resolved argv the harness should run
-	// on every submitted prompt. The provider writes whatever it needs into a
+	// drellem2/pogo#294). binary is the command's first element (the harness
+	// as the spawn will exec it), so the provider can check that this binary
+	// accepts the hook before pogod relies on it. hookArgv is the resolved argv
+	// the harness should run on every submitted prompt. The provider writes
+	// whatever it needs into a
 	// location pogo owns (never dir, which may be the user's repository) and
 	// returns the argv elements that load it. pogod inserts them directly after
 	// the harness binary, and only when the command runs Binary itself: a
@@ -250,9 +253,13 @@ type Provider struct {
 	// A harness that never loads the hook (too old, or its hook API changed)
 	// therefore stays on wait-idle for good, which is what pogo did before.
 	//
-	// When both fields are set, SubmitReceiptHook wins. An error means "no
-	// receipt for this spawn", exactly as for SubmitReceiptHook.
-	SubmitReceiptArgs func(hookArgv []string) ([]string, error)
+	// A provider must return an error, not argv, when it cannot show that the
+	// harness will start with the hook loaded: unlike a settings-file hook, a
+	// flag the harness rejects can stop the harness from starting at all (pi
+	// exits when an -e extension fails to load). An error means "no receipt for
+	// this spawn" and the command is left without the flag, exactly as for
+	// SubmitReceiptHook. When both fields are set, SubmitReceiptHook wins.
+	SubmitReceiptArgs func(binary string, hookArgv []string) ([]string, error)
 
 	// MailRecipientHook installs this harness's post-tool hook for warning an
 	// agent that a mail it just sent named a recipient nobody is home to read.
