@@ -179,6 +179,11 @@ type Agent struct {
 	// it counts only once the marker exists: until then hasReceiptSignal is
 	// false and nudges use wait-idle. Immutable after construction.
 	receiptLoaded string
+	// receiptArgs is the argv an argv-carried receipt hook inserted into
+	// Command after the binary (nil when none). Respawn strips it before
+	// re-installing, so a hook the provider now refuses is not re-executed
+	// from the old command. Immutable after construction.
+	receiptArgs []string
 	// receiptVerified latches the first time receiptLoaded is seen to exist,
 	// so the confirm path stops stat-ing it.
 	receiptVerified atomic.Bool
@@ -1386,6 +1391,7 @@ func (r *Registry) Spawn(req SpawnRequest) (*Agent, error) {
 		provider:       provider,
 		receiptFile:    receiptFile,
 		receiptLoaded:  receipt.loaded,
+		receiptArgs:    receipt.args,
 		spawnEnv:       append([]string(nil), req.Env...),
 		baseEnv:        append([]string(nil), req.BaseEnv...),
 		promptSource:   req.PromptSource,
@@ -1941,8 +1947,11 @@ func (r *Registry) respawn(name string, gen uint64, checkGen bool) (*Agent, erro
 	// re-installed and reset: the counts the old process accumulated belong to
 	// a harness that no longer exists, and comparing against them would make
 	// the first nudge after a restart wait on a number that can never move.
-	// old.Command already carries an argv-carried hook's flag from the first
-	// spawn; insertHookArgs does not add it twice.
+	// old.Command carries whatever argv-carried hook flag the previous spawn
+	// inserted. Take it out first and let the provider decide again: if it now
+	// refuses (pi upgraded and fails the preflight, or the hook was switched
+	// off), the restart must not re-exec the old flag.
+	command = removeHookArgs(command, old.receiptArgs)
 	receipt := installReceiptHook(old.provider, old.Name, old.Dir, command)
 	command = receipt.command
 	receiptFile := receipt.file
@@ -2014,6 +2023,7 @@ func (r *Registry) respawn(name string, gen uint64, checkGen bool) (*Agent, erro
 		provider:       provider,
 		receiptFile:    receiptFile,
 		receiptLoaded:  receipt.loaded,
+		receiptArgs:    receipt.args,
 		spawnEnv:       old.spawnEnv,
 		baseEnv:        old.baseEnv,
 		promptSource:   old.promptSource,

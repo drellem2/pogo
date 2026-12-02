@@ -33,6 +33,10 @@ type receiptInstall struct {
 	// command is the command to exec: the input command, plus the hook's argv
 	// when the provider carries its hook on the command line.
 	command []string
+	// args is exactly what was inserted into command (nil when nothing was).
+	// The agent keeps it so a restart can take it back out before deciding
+	// afresh: a restart re-execs the command its spawn built.
+	args []string
 }
 
 // installReceiptHook asks the provider to install its prompt-submission hook
@@ -102,7 +106,32 @@ func installReceiptHook(p *Provider, name, dir string, command []string) receipt
 	out.file = receipt
 	out.loaded = SubmitReceiptLoadedPath(name)
 	out.command = insertHookArgs(command, args)
+	out.args = append([]string(nil), args...)
 	return out
+}
+
+// removeHookArgs returns command without args directly after the binary, the
+// position insertHookArgs puts them. A command that does not carry them there
+// is returned as a copy, unchanged.
+//
+// A restart calls it with the args its spawn inserted BEFORE asking the
+// provider again. Without it a restart would re-exec a hook flag the provider
+// now refuses — pi upgraded to a binary that fails the preflight, or the hook
+// switched off — and for pi a flag it cannot load stops the harness starting,
+// so a restart_on_crash agent would crash-loop on the very case the refusal
+// exists to prevent.
+func removeHookArgs(command, args []string) []string {
+	if len(args) == 0 || len(command) < 1+len(args) {
+		return append([]string(nil), command...)
+	}
+	for i, a := range args {
+		if command[1+i] != a {
+			return append([]string(nil), command...)
+		}
+	}
+	out := make([]string, 0, len(command)-len(args))
+	out = append(out, command[0])
+	return append(out, command[1+len(args):]...)
 }
 
 // insertHookArgs returns command with args inserted directly after the binary.

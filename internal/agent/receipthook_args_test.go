@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/drellem2/pogo/internal/testsandbox"
 )
 
 // argsProvider is a provider whose "harness" is sh: the hook argv it returns,
@@ -219,5 +221,95 @@ func TestResetReceiptRemovesTheLoadedMarker(t *testing.T) {
 	}
 	if _, err := os.Stat(SubmitReceiptLoadedPath("reset")); !os.IsNotExist(err) {
 		t.Fatalf("loaded marker survived reset: %v", err)
+	}
+}
+
+func TestRemoveHookArgs(t *testing.T) {
+	args := []string{"-e", "/x/ext.ts"}
+	if got := removeHookArgs([]string{"pi", "-e", "/x/ext.ts", "--approve"}, args); !reflect.DeepEqual(got, []string{"pi", "--approve"}) {
+		t.Fatalf("remove = %q", got)
+	}
+	// Not at the inserted position, or not there at all: untouched.
+	for _, cmd := range [][]string{{"pi", "--approve", "-e", "/x/ext.ts"}, {"pi", "--approve"}, {"pi"}} {
+		if got := removeHookArgs(cmd, args); !reflect.DeepEqual(got, cmd) {
+			t.Fatalf("remove(%q) = %q, want unchanged", cmd, got)
+		}
+	}
+	if got := removeHookArgs([]string{"pi", "-e", "/x/ext.ts"}, nil); len(got) != 3 {
+		t.Fatalf("nil args changed the command: %q", got)
+	}
+}
+
+// respawnWith spawns an argv-hook agent whose first command exits at once,
+// then respawns it with the provider answering `second` on the restart.
+func respawnWith(t *testing.T, name string, second func() ([]string, error)) *Agent {
+	t.Helper()
+	calls := 0
+	p := &Provider{
+		ID:     "argsfake",
+		Binary: "sh",
+		Nudge:  DefaultNudgeProfile,
+		SubmitReceiptArgs: func(string, []string) ([]string, error) {
+			calls++
+			if calls == 1 {
+				return []string{"-c", "exit 0"}, nil
+			}
+			return second()
+		},
+	}
+	reg, err := NewRegistry(shortSocketDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.StopAll(2 * time.Second) })
+	reg.RegisterProvider(p)
+	reg.SetDefaultProvider(p.ID)
+	a, err := reg.Spawn(SpawnRequest{Name: name, Type: TypeCrew, Command: []string{"sh"}, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"sh", "-c", "exit 0"}; !reflect.DeepEqual(a.Command, want) {
+		t.Fatalf("spawn command = %q, want %q", a.Command, want)
+	}
+	<-a.Done()
+	b, err := reg.Respawn(name)
+	if err != nil {
+		t.Fatalf("Respawn: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("the provider was asked %d times, want 2 (spawn and restart)", calls)
+	}
+	return b
+}
+
+// TestRespawnDropsAHookTheProviderNowRefuses is review round 2's blocker: the
+// restart re-execs the spawn's command, and when the provider refuses the hook
+// this time (pi upgraded and fails the preflight, or the hook was switched
+// off), the old flag must not ride along. For pi a flag it cannot load stops
+// it starting, so a restart_on_crash agent would crash-loop.
+func TestRespawnDropsAHookTheProviderNowRefuses(t *testing.T) {
+	testsandbox.Isolate(t)
+	fakePogoBinary(t)
+	b := respawnWith(t, "refused", func() ([]string, error) { return nil, errors.New("preflight failed") })
+	if want := []string{"sh"}; !reflect.DeepEqual(b.Command, want) {
+		t.Fatalf("restart command = %q, want the stale hook flag stripped: %q", b.Command, want)
+	}
+	if b.ReceiptFile() != "" || b.HasReceiptSignal() {
+		t.Fatal("a restart whose hook was refused has a receipt signal")
+	}
+}
+
+// TestRespawnReplacesTheHookArgs: when the provider still accepts, the restart
+// carries the provider's CURRENT args exactly once, not the old ones stacked
+// under them.
+func TestRespawnReplacesTheHookArgs(t *testing.T) {
+	testsandbox.Isolate(t)
+	fakePogoBinary(t)
+	b := respawnWith(t, "replaced", func() ([]string, error) { return []string{"-c", "sleep 10"}, nil })
+	if want := []string{"sh", "-c", "sleep 10"}; !reflect.DeepEqual(b.Command, want) {
+		t.Fatalf("restart command = %q, want %q", b.Command, want)
+	}
+	if b.ReceiptFile() == "" {
+		t.Fatal("restart with an accepted hook lost its receipt file")
 	}
 }
