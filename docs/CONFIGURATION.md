@@ -906,11 +906,15 @@ pogo binary. When pogod starts a pi agent it writes the extension to
 the agent's working directory, and there is nothing to install.
 
 The extension records a receipt on pi's `input` event, through
-`pogo hook prompt-submit`. It also writes `<receipt>.loaded` when its session
-starts. That marker is the startup check: until it exists, pogod treats the
-agent as having no receipt and nudges it with wait-idle, as before. A pi that
-is too old, or whose extension API has changed, never writes the marker, so it
-stays on wait-idle; pogod logs that after 60 seconds. The flag rides on the pi
+`pogo hook prompt-submit`. pi exits at startup if an `-e` extension fails to
+load, so pogod first preflights the extension: it runs
+`pi -e <extension> --list-models` and checks for a probe file the extension
+writes once it has loaded. This runs once per pi binary and extension version,
+and takes about half a second. If the preflight fails (pi too old, extension
+API or loader changed), pogod logs why and starts pi **without** `-e`, on
+wait-idle. Each agent's extension also writes `<receipt>.loaded` when its
+session starts. Until that marker exists, pogod treats the agent as having no
+receipt and nudges it with wait-idle, as before. The flag rides on the pi
 command line only when the command runs `pi` itself. A wrapper command (an
 `[agents] command` that starts with something else) gets no receipt, and pogod
 logs why.

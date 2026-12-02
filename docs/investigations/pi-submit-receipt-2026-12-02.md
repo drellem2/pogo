@@ -23,11 +23,29 @@ It also lets midsessionwedge judge pi agents: they no longer hit the
   the same format as the Claude hook, excerpt included. It skips
   `source === "extension"` (a message another extension injected was not typed
   by pogod), never transforms or handles input, and swallows every error.
-- **Startup check.** On `session_start` the extension writes
-  `<receipt>.loaded`. `Agent.hasReceiptSignal` is false until that file exists,
-  then latches true. A pi that never loads the extension (too old, extension
-  API changed) never writes it, so its nudges stay on wait-idle, as before. pogod
-  logs the verdict either way, giving up after 60 seconds.
+- **Startup check, in two parts.** pi *exits* at startup when an `-e`
+  extension fails to load. Measured on 0.80.3 in review round 1: a factory that
+  throws, a file that does not parse, or a missing path each exit 1 in about
+  0.5s. A per-agent marker alone therefore cannot provide the fallback, because
+  the agent would already be dead. So:
+  1. **Preflight, before `-e` goes on any command.** pogod runs
+     `<pi> -e <extension> --list-models` with `POGO_PI_RECEIPT_PROBE` set.
+     `--list-models` loads extensions and exits in about 0.4s, with no session
+     and no model request. It exits 0 whether or not the extension loaded, so
+     the verdict is a probe file. The extension writes that file only after
+     both handlers have registered. No probe file means pogod logs the reason
+     and spawns pi **without** `-e`, on wait-idle. The verdict is cached per
+     (resolved pi binary, its size and mtime, extension text), so the cost is
+     paid once per pi install, and a pi upgrade re-runs it.
+  2. **Loaded marker, per agent.** On `session_start` the extension writes
+     `<receipt>.loaded`. `Agent.hasReceiptSignal` stays false until that file
+     exists, then latches true. pogod logs the verdict either way, giving up
+     after 60 seconds.
+- **The extension cannot throw while loading.** Everything in its factory is
+  inside try/catch, and it registers nothing unless `typeof pi.on ===
+  "function"`. A drifted API leaves it inert: no handlers, no probe, no marker.
+  The hook process is spawned `detached` and `unref`'d, so it is not in pi's
+  process group and pi never waits for it.
 - **Config switch.** `[agents] pi_receipt_hook = false` turns it off. The
   provider then returns an error, the spawn proceeds without `-e`, and nudges use
   wait-idle.
@@ -71,6 +89,18 @@ CALIBRATION: confirm-mode nudge into a working pi confirmed mid-turn (receipts 7
 --- PASS: TestPiSubmitReceiptLive (50.15s)
 ```
 
+Fallback, measured the same day against the same pi
+(`TestPiExtensionGuardLive`, `TestPiBrokenExtensionFallsBackLive`):
+
+```
+CALIBRATION: control — an unguarded throwing extension makes pi exit at startup
+CALIBRATION: the shipped extension, given three drifted APIs, did not throw; pi is running at 8s
+CALIBRATION: broken extension -> preflight refused -e, pi started, confirm nudge delivered via wait-idle
+```
+
+The three drifted APIs were an object with no `on`, an `on` that is not a
+function, and an object whose every property access throws.
+
 **Result: yes.** On pi 0.80.3 a mid-turn submission fires `input` at submit
 time, for both `streamingBehavior` values: steer (Enter) and followUp
 (Alt+Enter). The receipt landed about 50ms after the submit keystroke, while
@@ -97,6 +127,15 @@ against an absolute count, so this is harmless.
   signal with no receipts. Confirm mode would then escalate and refuse
   (`ErrNudgeUnconfirmed`) rather than lie. The live test is the guard against
   that drift: CI's pi-e2e job runs `TestPi*`.
+- **Residual: the preflight runs in pogod's environment, not the agent's.** A
+  pi that loads the extension under pogod's PATH and environment, but fails to
+  load it under a spawn's own env (a different `PATH` that resolves a
+  different node, say), would still exit at startup. The preflight resolves the
+  same `pi` binary the command names, and the extension imports only node
+  built-ins, so this needs an unusual setup. It is still a gap against "nothing
+  breaks", and it is stated here rather than hidden. If pi drops
+  `--list-models`, the preflight writes no probe, so pi agents start without
+  `-e`. That fails safe, and it is logged.
 - **It does not unstick a hung model request.** It removes the refused-pointer
   and unjudged-agent blind spots, not the stall itself (see the triage packet).
 - **Single run, one pi version.** The calibration above is one run on 0.80.3.
