@@ -179,3 +179,32 @@ func TestExtensionGuardsItsFactory(t *testing.T) {
 		}
 	}
 }
+
+// TestPreflightTimeoutIsNotCachedForGood: a preflight cut off by its bound
+// (a slow host, not a broken extension) is retried once its short TTL passes.
+func TestPreflightTimeoutIsNotCachedForGood(t *testing.T) {
+	t.Setenv("POGO_HOME", t.TempDir())
+	pi.SetSubmitReceiptEnabled(true)
+	pi.ResetPreflightCacheForTest()
+	defer pi.SetPreflightTimeoutsForTest(300*time.Millisecond, 200*time.Millisecond)()
+	dir := t.TempDir()
+	bin, counter := filepath.Join(dir, "pi"), filepath.Join(dir, "runs")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho run >> "+counter+"\nexec sleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := []string{"/bin/pogo", "hook", "prompt-submit"}
+	if _, err := pi.SubmitReceiptArgs(bin, hook); err == nil || !strings.Contains(err.Error(), "timed out: true") {
+		t.Fatalf("a hung preflight: got %v, want a timed-out refusal", err)
+	}
+	if _, err := pi.SubmitReceiptArgs(bin, hook); err == nil {
+		t.Fatal("within the TTL the timed-out verdict should still refuse")
+	}
+	if n := runs(t, counter); n != 1 {
+		t.Fatalf("within the TTL the preflight ran %d times, want 1", n)
+	}
+	time.Sleep(250 * time.Millisecond)
+	_, _ = pi.SubmitReceiptArgs(bin, hook)
+	if n := runs(t, counter); n != 2 {
+		t.Fatalf("after the TTL the preflight was not retried (runs=%d)", n)
+	}
+}

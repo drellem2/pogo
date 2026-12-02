@@ -169,17 +169,33 @@ func writeExtension(src string) error {
 //
 // The verdict is cached per (resolved binary, its size and mtime, extension
 // text), so a fleet pays the half-second once per pi install, and upgrading pi
-// re-runs it.
+// re-runs it. A verdict reached by TIMEOUT is cached only for
+// preflightTimeoutTTL: a slow run under host load says nothing about the
+// extension, and caching it for good would leave pi agents on wait-idle until
+// pogod restarts.
+//
+// The preflight runs inside Registry.Spawn, which holds the registry lock, so
+// its bound is also how long one slow first pi spawn can hold up other spawns
+// and registry reads. That is why the bound is short: a measured run takes
+// ~0.4s.
 
 // preflightTimeout bounds one preflight run.
-var preflightTimeout = 20 * time.Second
+var preflightTimeout = 5 * time.Second
+
+// preflightTimeoutTTL is how long a timed-out verdict is remembered.
+var preflightTimeoutTTL = 5 * time.Minute
+
+type preflightVerdict struct {
+	err     error
+	expires time.Time // zero: never
+}
 
 // ProbeEnv is the variable that puts the extension in preflight mode.
 const ProbeEnv = "POGO_PI_RECEIPT_PROBE"
 
 var (
 	preflightMu    sync.Mutex
-	preflightCache = map[string]error{}
+	preflightCache = map[string]preflightVerdict{}
 )
 
 func preflight(binary, src string) error {
@@ -189,12 +205,16 @@ func preflight(binary, src string) error {
 	}
 	preflightMu.Lock()
 	defer preflightMu.Unlock()
-	if verdict, ok := preflightCache[key]; ok {
-		return verdict
+	if v, ok := preflightCache[key]; ok && (v.expires.IsZero() || time.Now().Before(v.expires)) {
+		return v.err
 	}
-	verdict := runPreflight(resolved)
-	preflightCache[key] = verdict
-	return verdict
+	err, timedOut := runPreflight(resolved)
+	v := preflightVerdict{err: err}
+	if timedOut {
+		v.expires = time.Now().Add(preflightTimeoutTTL)
+	}
+	preflightCache[key] = v
+	return err
 }
 
 func preflightKey(binary, src string) (string, string, error) {
@@ -221,10 +241,12 @@ func preflightKey(binary, src string) (string, string, error) {
 	return path, fmt.Sprintf("%s|%d|%d|%x", real, fi.Size(), fi.ModTime().UnixNano(), sum), nil
 }
 
-func runPreflight(binary string) error {
+// runPreflight runs one preflight. timedOut reports that it was cut off by
+// preflightTimeout rather than answered.
+func runPreflight(binary string) (err error, timedOut bool) {
 	probe, err := os.CreateTemp(ExtensionDir(), "preflight-*.ok")
 	if err != nil {
-		return fmt.Errorf("pi receipt extension preflight: %w", err)
+		return fmt.Errorf("pi receipt extension preflight: %w", err), false
 	}
 	probePath := probe.Name()
 	probe.Close()
@@ -246,13 +268,14 @@ func runPreflight(binary string) error {
 	runErr := cmd.Run()
 
 	if _, err := os.Stat(probePath); err == nil {
-		return nil
+		return nil, false
 	}
+	timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 	msg := strings.TrimSpace(stderr.String())
 	if len(msg) > 300 {
 		msg = msg[len(msg)-300:]
 	}
 	return fmt.Errorf("%s did not load the pi receipt extension in its preflight "+
 		"(%s %s %s --list-models: err=%v, stderr=%q); starting pi WITHOUT -e so the "+
-		"agent starts at all", binary, binary, ExtensionFlag, ExtensionPath(), runErr, msg)
+		"agent starts at all (timed out: %v)", binary, binary, ExtensionFlag, ExtensionPath(), runErr, msg, timedOut), timedOut
 }

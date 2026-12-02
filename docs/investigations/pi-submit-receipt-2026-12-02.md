@@ -136,6 +136,16 @@ against an absolute count, so this is harmless.
   breaks", and it is stated here rather than hidden. If pi drops
   `--list-models`, the preflight writes no probe, so pi agents start without
   `-e`. That fails safe, and it is logged.
+- **Restarts decide again.** A restart re-execs the command its spawn built.
+  The agent records exactly which args the hook inserted, and the restart strips
+  them before asking the provider again (review round 2). So a pi that was
+  upgraded to a binary that fails the preflight, or a hook switched off with
+  `pi_receipt_hook = false`, restarts without `-e` rather than crash-looping.
+- **The preflight holds the registry lock.** It runs inside `Registry.Spawn`,
+  so the first pi spawn per pi binary holds other spawns up for about 0.4s.
+  The bound is 5s. A preflight that times out (a loaded host, not a broken
+  extension) refuses `-e` for that spawn, and that verdict is remembered for
+  only 5 minutes. A definite verdict is remembered until the pi binary changes.
 - **It does not unstick a hung model request.** It removes the refused-pointer
   and unjudged-agent blind spots, not the stall itself (see the triage packet).
 - **Single run, one pi version.** The calibration above is one run on 0.80.3.
