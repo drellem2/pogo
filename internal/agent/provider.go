@@ -259,6 +259,12 @@ type Provider struct {
 	// exits when an -e extension fails to load). An error means "no receipt for
 	// this spawn" and the command is left without the flag, exactly as for
 	// SubmitReceiptHook. When both fields are set, SubmitReceiptHook wins.
+	//
+	// pogod calls it TWICE per spawn: once before taking the registry lock,
+	// result discarded, and again under the lock for the argv it uses
+	// (prewarmReceiptHook, mg-c8aa0). So it must be safe to call concurrently
+	// and idempotent, and any slow check it makes should be cached by its
+	// inputs, so the locked call is cheap.
 	SubmitReceiptArgs func(binary string, hookArgv []string) ([]string, error)
 
 	// MailRecipientHook installs this harness's post-tool hook for warning an

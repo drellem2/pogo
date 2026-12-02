@@ -1229,6 +1229,21 @@ func (r *Registry) Spawn(req SpawnRequest) (*Agent, error) {
 	var started *Agent
 	defer func() { r.fireOnStart(started) }()
 
+	// Resolve the provider and run any slow receipt-hook preparation (pi's
+	// extension preflight) BEFORE taking the write lock, so it stalls only
+	// this spawn and never registry readers or other spawns (mg-c8aa0). The
+	// installReceiptHook call below, under the lock, then hits a warm cache.
+	if req.Provider == nil {
+		r.mu.RLock()
+		p, perr := r.resolveProviderLocked(req.Type, "", "")
+		r.mu.RUnlock()
+		if perr != nil {
+			return nil, fmt.Errorf("resolve provider: %w", perr)
+		}
+		req.Provider = p
+	}
+	prewarmReceiptHook(req.Provider, req.Command)
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -1895,6 +1910,18 @@ func (r *Registry) respawn(name string, gen uint64, checkGen bool) (*Agent, erro
 	// See Spawn: registered before the lock so it fires after the unlock.
 	var started *Agent
 	defer func() { r.fireOnStart(started) }()
+
+	// See Spawn: warm the receipt hook's slow preparation outside the write
+	// lock. old.Command still carries the hook argv the last spawn inserted;
+	// only its binary matters here.
+	r.mu.RLock()
+	if old := r.agents[name]; old != nil {
+		provider, command := old.provider, old.Command
+		r.mu.RUnlock()
+		prewarmReceiptHook(provider, command)
+	} else {
+		r.mu.RUnlock()
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

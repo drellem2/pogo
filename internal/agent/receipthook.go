@@ -110,6 +110,31 @@ func installReceiptHook(p *Provider, name, dir string, command []string) receipt
 	return out
 }
 
+// prewarmReceiptHook runs the provider's argv-carried hook preparation once,
+// for its side effect alone, so that the installReceiptHook a spawn makes
+// under Registry.mu is fast (mg-c8aa0). For pi that preparation is the
+// extension preflight, which runs pi itself and can take up to its bound;
+// pi caches the verdict, so the locked call that follows reads it instead of
+// running pi again. The result is discarded: the locked call decides, and
+// logs, exactly as before.
+//
+// It does only what installReceiptHook's argv path would do before touching
+// per-agent state, and nothing that is keyed by agent name: the receipt reset
+// stays under the lock, where it cannot race a live agent of the same name.
+func prewarmReceiptHook(p *Provider, command []string) {
+	if p == nil || p.SubmitReceiptHook != nil || p.SubmitReceiptArgs == nil {
+		return
+	}
+	if len(command) == 0 || filepath.Base(command[0]) != p.Binary {
+		return
+	}
+	bin := pogoBinaryPath()
+	if bin == "" {
+		return
+	}
+	_, _ = p.SubmitReceiptArgs(command[0], []string{bin, "hook", "prompt-submit"})
+}
+
 // removeHookArgs returns command without args directly after the binary, the
 // position insertHookArgs puts them. A command that does not carry them there
 // is returned as a copy, unchanged.

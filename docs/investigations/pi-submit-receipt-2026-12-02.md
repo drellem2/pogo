@@ -141,9 +141,13 @@ against an absolute count, so this is harmless.
   them before asking the provider again (review round 2). So a pi that was
   upgraded to a binary that fails the preflight, or a hook switched off with
   `pi_receipt_hook = false`, restarts without `-e` rather than crash-looping.
-- **The preflight holds the registry lock.** It runs inside `Registry.Spawn`,
-  so the first pi spawn per pi binary holds other spawns up for about 0.4s.
-  The bound is 5s. A preflight that times out (a loaded host, not a broken
+- **The preflight runs outside the registry lock** (mg-c8aa0; it used to run
+  inside `Registry.Spawn` under the lock). The spawn and restart paths warm the
+  verdict cache before they take `Registry.mu`, so the call under the lock is a
+  cache hit, and a slow first preflight (about 0.4s) delays only the spawn that
+  needed it. Concurrent callers for one pi binary share a single run, and each
+  run loads a private copy of the extension text it is keyed on. The bound is
+  5s. A preflight that times out (a loaded host, not a broken
   extension) refuses `-e` for that spawn, and that verdict is remembered for
   only 5 minutes. A definite verdict is remembered until the pi binary changes.
 - **It does not unstick a hung model request.** It removes the refused-pointer

@@ -216,3 +216,118 @@ func TestPreflightTimeoutIsNotCachedForGood(t *testing.T) {
 		t.Fatalf("after the TTL the preflight was not retried (runs=%d)", n)
 	}
 }
+
+// slowPi writes a stand-in pi that announces it started (by creating
+// started), sleeps for delay, and then loads the extension.
+func slowPi(t *testing.T, delay string) (bin, started, counter string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin, started, counter = filepath.Join(dir, "pi"), filepath.Join(dir, "started"), filepath.Join(dir, "runs")
+	body := "#!/bin/sh\necho run >> " + counter + "\ntouch " + started + "\nsleep " + delay + "\n" +
+		"[ -n \"$" + pi.ProbeEnv + "\" ] && echo ok > \"$" + pi.ProbeEnv + "\"\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, started, counter
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never appeared", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestPreflightRunDoesNotBlockOtherKeys (mg-c8aa0): a preflight in progress
+// must not hold up a caller whose verdict is already cached. The registry
+// warms the cache outside its lock and then calls again UNDER the lock; if a
+// run for some other pi binary held the cache lock for its duration, that
+// locked call would wait on it and the registry would stall exactly as before.
+func TestPreflightRunDoesNotBlockOtherKeys(t *testing.T) {
+	t.Setenv("POGO_HOME", t.TempDir())
+	pi.SetSubmitReceiptEnabled(true)
+	pi.ResetPreflightCacheForTest()
+	hook := []string{"/bin/pogo", "hook", "prompt-submit"}
+
+	fast, _ := fakePi(t, true)
+	if _, err := pi.SubmitReceiptArgs(fast, hook); err != nil {
+		t.Fatal(err)
+	}
+
+	slow, started, _ := slowPi(t, "3")
+	slowDone := make(chan error, 1)
+	go func() { _, err := pi.SubmitReceiptArgs(slow, hook); slowDone <- err }()
+	waitForFile(t, started)
+
+	cached := make(chan error, 1)
+	go func() { _, err := pi.SubmitReceiptArgs(fast, hook); cached <- err }()
+	select {
+	case err := <-cached:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case err := <-slowDone:
+		t.Fatalf("the cached call waited for another binary's preflight to finish (slow err=%v)", err)
+	case <-time.After(2500 * time.Millisecond):
+		t.Fatal("the cached call waited on another binary's preflight run")
+	}
+	if err := <-slowDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestConcurrentPreflightsOfOneKeyRunOnce: callers racing on an uncached key
+// share one run rather than each starting pi.
+func TestConcurrentPreflightsOfOneKeyRunOnce(t *testing.T) {
+	t.Setenv("POGO_HOME", t.TempDir())
+	pi.SetSubmitReceiptEnabled(true)
+	pi.ResetPreflightCacheForTest()
+	hook := []string{"/bin/pogo", "hook", "prompt-submit"}
+	bin, _, counter := slowPi(t, "0.5")
+
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		go func() { _, err := pi.SubmitReceiptArgs(bin, hook); errs <- err }()
+	}
+	for i := 0; i < 4; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := runs(t, counter); n != 1 {
+		t.Fatalf("4 concurrent callers ran the preflight %d times, want 1", n)
+	}
+}
+
+// TestPreflightLoadsTheTextItIsKeyedOn: the verdict is cached under the
+// extension text's hash, so the run must load THAT text, not whatever the
+// shared ExtensionPath() holds by the time pi reads it (concurrent warm-ups
+// rewrite it). The stand-in loads only if the file it was handed carries this
+// call's hook argv and is not the shared path.
+func TestPreflightLoadsTheTextItIsKeyedOn(t *testing.T) {
+	t.Setenv("POGO_HOME", t.TempDir())
+	pi.SetSubmitReceiptEnabled(true)
+	pi.ResetPreflightCacheForTest()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pi")
+	body := "#!/bin/sh\n[ \"$2\" = \"" + pi.ExtensionPath() + "\" ] && exit 0\n" +
+		"grep -q /marker/pogo \"$2\" || exit 0\n" +
+		"echo ok > \"$" + pi.ProbeEnv + "\"\n"
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pi.SubmitReceiptArgs(bin, []string{"/marker/pogo", "hook", "prompt-submit"}); err != nil {
+		t.Fatalf("the preflight did not load a private copy of its own text: %v", err)
+	}
+	// Positive control: text without the marker is refused by the stand-in.
+	if _, err := pi.SubmitReceiptArgs(bin, []string{"/other/pogo", "hook", "prompt-submit"}); err == nil {
+		t.Fatal("control: the stand-in loaded text without the marker, so the test proves nothing")
+	}
+}

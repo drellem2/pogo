@@ -242,6 +242,10 @@ func TestRemoveHookArgs(t *testing.T) {
 
 // respawnWith spawns an argv-hook agent whose first command exits at once,
 // then respawns it with the provider answering `second` on the restart.
+//
+// Each spawn asks the provider twice: a warm-up outside the registry lock and
+// the call it uses under it (prewarmReceiptHook, mg-c8aa0). So calls 1-2 are
+// the spawn and 3-4 the restart.
 func respawnWith(t *testing.T, name string, second func() ([]string, error)) *Agent {
 	t.Helper()
 	calls := 0
@@ -251,7 +255,7 @@ func respawnWith(t *testing.T, name string, second func() ([]string, error)) *Ag
 		Nudge:  DefaultNudgeProfile,
 		SubmitReceiptArgs: func(string, []string) ([]string, error) {
 			calls++
-			if calls == 1 {
+			if calls <= 2 {
 				return []string{"-c", "exit 0"}, nil
 			}
 			return second()
@@ -276,8 +280,8 @@ func respawnWith(t *testing.T, name string, second func() ([]string, error)) *Ag
 	if err != nil {
 		t.Fatalf("Respawn: %v", err)
 	}
-	if calls != 2 {
-		t.Fatalf("the provider was asked %d times, want 2 (spawn and restart)", calls)
+	if calls != 4 {
+		t.Fatalf("the provider was asked %d times, want 4 (warm-up and use, for spawn and restart)", calls)
 	}
 	return b
 }
@@ -311,5 +315,49 @@ func TestRespawnReplacesTheHookArgs(t *testing.T) {
 	}
 	if b.ReceiptFile() == "" {
 		t.Fatal("restart with an accepted hook lost its receipt file")
+	}
+}
+
+// TestReceiptPreparationRunsOutsideTheRegistryLock (mg-c8aa0): pi's preflight
+// runs pi itself, so the provider's first call for a spawn, and for a restart,
+// must happen with Registry.mu free; only the cached call that decides runs
+// under it. Probed by trying the lock from inside the provider: a read lock is
+// available unless a writer holds it.
+func TestReceiptPreparationRunsOutsideTheRegistryLock(t *testing.T) {
+	testsandbox.Isolate(t)
+	fakePogoBinary(t)
+	reg, err := NewRegistry(shortSocketDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.StopAll(2 * time.Second) })
+	var free []bool
+	p := &Provider{
+		ID:     "argsfake",
+		Binary: "sh",
+		Nudge:  DefaultNudgeProfile,
+		SubmitReceiptArgs: func(string, []string) ([]string, error) {
+			ok := reg.mu.TryRLock()
+			if ok {
+				reg.mu.RUnlock()
+			}
+			free = append(free, ok)
+			return []string{"-c", "exit 0"}, nil
+		},
+	}
+	reg.RegisterProvider(p)
+	reg.SetDefaultProvider(p.ID)
+	a, err := reg.Spawn(SpawnRequest{Name: "unlocked", Type: TypeCrew, Command: []string{"sh"}, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-a.Done()
+	if _, err := reg.Respawn("unlocked"); err != nil {
+		t.Fatalf("Respawn: %v", err)
+	}
+	// Positive control is built in: the second and fourth calls run under the
+	// write lock and must read as NOT free, or TryRLock is not detecting it.
+	if want := []bool{true, false, true, false}; !reflect.DeepEqual(free, want) {
+		t.Fatalf("lock free at each provider call = %v, want %v (warm-up outside, use inside, for spawn then restart)", free, want)
 	}
 }

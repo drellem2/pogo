@@ -174,10 +174,23 @@ func writeExtension(src string) error {
 // extension, and caching it for good would leave pi agents on wait-idle until
 // pogod restarts.
 //
-// The preflight runs inside Registry.Spawn, which holds the registry lock, so
-// its bound is also how long one slow first pi spawn can hold up other spawns
-// and registry reads. That is why the bound is short: a measured run takes
-// ~0.4s.
+// The registry warms this cache BEFORE it takes its lock (agent.Registry's
+// prewarmReceiptHook, mg-c8aa0), so the call Spawn makes under the lock is a
+// cache hit and a slow preflight stalls only the spawn that needed it, never
+// registry readers or other spawns. Two things keep that true here:
+//
+//   - preflightMu guards only the cache map. A run happens outside it, and
+//     concurrent callers for the SAME key wait on that one run (no duplicate
+//     work), while a caller for any other key, or a cached one, never waits
+//     on it.
+//   - a run loads a private copy of the extension text it is keyed on, not
+//     the shared ExtensionPath(), because warm-ups now run concurrently and
+//     a concurrent rewrite of the shared file must not change which text a
+//     verdict describes.
+//
+// The bound still matters for a call that misses anyway (a warm-up that
+// lost its TTL in between, or a caller that never warmed): a measured run
+// takes ~0.4s.
 
 // preflightTimeout bounds one preflight run.
 var preflightTimeout = 5 * time.Second
@@ -193,12 +206,19 @@ type preflightVerdict struct {
 	expires time.Time // zero: never
 }
 
+// preflightCall is one in-flight run, shared by every caller of its key.
+type preflightCall struct {
+	done chan struct{}
+	err  error
+}
+
 // ProbeEnv is the variable that puts the extension in preflight mode.
 const ProbeEnv = "POGO_PI_RECEIPT_PROBE"
 
 var (
-	preflightMu    sync.Mutex
-	preflightCache = map[string]preflightVerdict{}
+	preflightMu       sync.Mutex
+	preflightCache    = map[string]preflightVerdict{}
+	preflightInFlight = map[string]*preflightCall{}
 )
 
 func preflight(binary, src string) error {
@@ -207,17 +227,33 @@ func preflight(binary, src string) error {
 		return fmt.Errorf("pi receipt extension preflight: %w", err)
 	}
 	preflightMu.Lock()
-	defer preflightMu.Unlock()
 	if v, ok := preflightCache[key]; ok && (v.expires.IsZero() || time.Now().Before(v.expires)) {
+		preflightMu.Unlock()
 		return v.err
 	}
+	if c, ok := preflightInFlight[key]; ok {
+		preflightMu.Unlock()
+		<-c.done
+		return c.err
+	}
+	c := &preflightCall{done: make(chan struct{})}
+	preflightInFlight[key] = c
+	preflightMu.Unlock()
+
+	// Outside preflightMu: see "The registry warms this cache" above.
 	preflightRuns.Add(1)
-	err, timedOut := runPreflight(resolved)
+	err, timedOut := runPreflight(resolved, src)
 	v := preflightVerdict{err: err}
 	if timedOut {
 		v.expires = time.Now().Add(preflightTimeoutTTL)
 	}
+
+	preflightMu.Lock()
 	preflightCache[key] = v
+	delete(preflightInFlight, key)
+	preflightMu.Unlock()
+	c.err = err
+	close(c.done)
 	return err
 }
 
@@ -245,9 +281,27 @@ func preflightKey(binary, src string) (string, string, error) {
 	return path, fmt.Sprintf("%s|%d|%d|%x", real, fi.Size(), fi.ModTime().UnixNano(), sum), nil
 }
 
-// runPreflight runs one preflight. timedOut reports that it was cut off by
-// preflightTimeout rather than answered.
-func runPreflight(binary string) (err error, timedOut bool) {
+// runPreflight runs one preflight of the extension text src. timedOut reports
+// that it was cut off by preflightTimeout rather than answered.
+//
+// It loads a private copy of src, not ExtensionPath(): the verdict is cached
+// under src's hash, so it has to describe src even when a concurrent spawn
+// rewrites the shared file mid-run.
+func runPreflight(binary, src string) (err error, timedOut bool) {
+	ext, err := os.CreateTemp(ExtensionDir(), "preflight-*.ts")
+	if err != nil {
+		return fmt.Errorf("pi receipt extension preflight: %w", err), false
+	}
+	extPath := ext.Name()
+	defer os.Remove(extPath)
+	_, werr := ext.WriteString(src)
+	if cerr := ext.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return fmt.Errorf("pi receipt extension preflight: %w", werr), false
+	}
+
 	probe, err := os.CreateTemp(ExtensionDir(), "preflight-*.ok")
 	if err != nil {
 		return fmt.Errorf("pi receipt extension preflight: %w", err), false
@@ -259,7 +313,7 @@ func runPreflight(binary string) (err error, timedOut bool) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), preflightTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, ExtensionFlag, ExtensionPath(), "--list-models")
+	cmd := exec.CommandContext(ctx, binary, ExtensionFlag, extPath, "--list-models")
 	// A pogo-owned cwd: pi must not pick up a repository's project-local .pi.
 	cmd.Dir = ExtensionDir()
 	// Rooted in os.Environ() so the git ceiling is inherited (gitceiling).
@@ -281,5 +335,5 @@ func runPreflight(binary string) (err error, timedOut bool) {
 	}
 	return fmt.Errorf("%s did not load the pi receipt extension in its preflight "+
 		"(%s %s %s --list-models: err=%v, stderr=%q); starting pi WITHOUT -e so the "+
-		"agent starts at all (timed out: %v)", binary, binary, ExtensionFlag, ExtensionPath(), runErr, msg, timedOut), timedOut
+		"agent starts at all (timed out: %v)", binary, binary, ExtensionFlag, extPath, runErr, msg, timedOut), timedOut
 }
