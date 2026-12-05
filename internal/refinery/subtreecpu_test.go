@@ -149,27 +149,73 @@ func TestCompareSubtreeRefusesASingleSample(t *testing.T) {
 }
 
 func TestPSSnapshotReadsTheRealProcessTable(t *testing.T) {
-	// A positive control on the real `ps` invocation: if the flags or the
-	// TIME format are wrong on this platform, every CPU reading silently
-	// degrades to "unavailable" and the whole signal is gone. This test is
-	// what notices.
+	// A positive control on the real process-table read: if the flags, the
+	// TIME format or the procfs parse are wrong on this platform, every CPU
+	// reading silently degrades to "unavailable" and the whole signal is gone.
+	// This test is what notices.
+	//
+	// It used to assert "at least 10 rows", on the theory that no host's
+	// process table is that small. A pid namespace makes it that small: a CI
+	// runner that isolates each step in its own pid namespace shows only that
+	// namespace's processes in /proc, and the count is however many test
+	// binaries `go test` happens to have alive at that instant. It read 8 on
+	// 3 of the first 4 such runs (mg-48fb3) with nothing wrong with the read.
+	//
+	// So the control is now processes this test PLANTS and therefore knows
+	// are there, whatever the namespace: each child must appear, with this
+	// process as its parent, and the one started as its own group leader must
+	// carry its own pid as its pgid. A read that returns nothing, the wrong
+	// pids, or misplaced ppid/pgid columns fails here on every host.
+	const nChildren = 3
+	children := make(map[int]bool, nChildren)
+	leader := 0
+	for i := 0; i < nChildren; i++ {
+		cmd := exec.Command("sleep", "60")
+		if i == 0 {
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start child: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		children[cmd.Process.Pid] = true
+		if i == 0 {
+			leader = cmd.Process.Pid
+		}
+	}
+
 	rows, err := psSnapshot()
 	if err != nil {
 		t.Fatalf("psSnapshot: %v", err)
 	}
-	if len(rows) < 10 {
-		t.Fatalf("ps returned %d rows; the process table is not that small", len(rows))
-	}
 	self := os.Getpid()
-	found := false
+	byPID := make(map[int]procRow, len(rows))
 	for _, r := range rows {
-		if r.PID == self {
-			found = true
+		byPID[r.PID] = r
+	}
+	if _, ok := byPID[self]; !ok {
+		t.Errorf("process table (%d rows) did not contain this test process (pid %d)", len(rows), self)
+	}
+	for pid := range children {
+		r, ok := byPID[pid]
+		if !ok {
+			t.Errorf("process table (%d rows) did not contain child pid %d that this test started", len(rows), pid)
+			continue
+		}
+		if r.PPID != self {
+			t.Errorf("child pid %d read with ppid %d, want %d (this test)", pid, r.PPID, self)
+		}
+		if pid == leader && r.PGID != pid {
+			t.Errorf("group-leader child pid %d read with pgid %d, want %d", pid, r.PGID, pid)
+		}
+		if pid != leader && r.PGID == pid {
+			t.Errorf("child pid %d read as its own group leader; it inherited this test's group", pid)
 		}
 	}
-	if !found {
-		t.Errorf("ps output did not contain this test process (pid %d)", self)
-	}
+	t.Logf("source %s: %d rows", procSource, len(rows))
 }
 
 // TestSubtreeCPUOnALiveBusyProcess is the end-to-end positive control: a real
