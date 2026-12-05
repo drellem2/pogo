@@ -1263,10 +1263,18 @@ launchctl print gui/$(id -u)/com.pogo.revisionprobe | head -20
 
 ```
 2026-09-08T13:20:03Z exit=0 subject=pogod        OK             running=e8dd75f1 reference=e8dd75f1 age=-     threshold=24h
-2026-09-08T14:20:04Z exit=0 subject=pogod        DIVERGED       running=738e322a reference=e8dd75f1 age=3h12m threshold=24h
+2026-09-08T14:20:04Z exit=0 subject=pogod        BEHIND         running=738e322a reference=e8dd75f1 age=3h12m threshold=24h -- 4 commit(s) behind, same history
 2026-09-08T14:20:04Z exit=0 subject=bridget      NOT-DISPROVEN  pid=11674 started=2026-09-01T11:08:23Z ref=d19895b0 newer=0
 2026-09-08T14:20:04Z exit=1 subject=notify-mail  STALE-PROCESS  pid=22136 started=2026-08-11T21:57:09Z ref=78183d41 newer=2 age=2d1h threshold=24h
 ```
+
+pogod's within-threshold word follows ancestry (mg-f85c0): **`BEHIND`** when the
+running revision is an ancestor of the reference, the same rule deploy-verify §4
+uses. **`DIVERGED`** when it is not (another history, or ahead), or
+`DIVERGED -- ancestry unknown` when either commit is missing from `--repo`. BEHIND
+is never reported without that evidence, because a missing commit is the mg-5bd2
+foreign-build case. Before mg-f85c0 every not-equal revision read `DIVERGED`.
+All three exit 0. Past `--stale-after`, every one of them is `ALERT`.
 
 One line **per subject** per run (mg-e2e6; before it, one line per run). The
 ledger is written from an EXIT trap rather than from each terminal branch, so

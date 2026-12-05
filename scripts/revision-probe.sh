@@ -152,6 +152,11 @@
 #   must not soften another's exit 2. A run that reached a verdict for pogod and
 #   could not find bridget at all has NOT found this box healthy.
 #
+#   pogod's within-threshold verdict word is BEHIND when the running revision
+#   is an ancestor of the reference (both commits present in --repo), DIVERGED
+#   otherwise — "ancestry unknown" when a commit is missing (mg-f85c0). Both
+#   exit 0; past the threshold either one is ALERT.
+#
 #   0  clean — every subject is on its reference, or is within threshold, or (on
 #      the process axis) has no commit newer than its start to be behind
 #   1  ALERT — a subject has been behind its code for longer than N
@@ -1166,6 +1171,18 @@ esac
 # ---------------------------------------------------------------------------
 
 GAP_LINE=""
+GAP_COUNT=""
+# ANCESTRY decides the within-threshold WORD and nothing else (mg-f85c0):
+#   behind   both commits are here and RUNNING is an ancestor of REFERENCE —
+#            same history, just not redeployed yet. Verdict BEHIND.
+#   foreign  both commits are here and RUNNING is NOT an ancestor — a build from
+#            another history (or ahead of the reference). Verdict DIVERGED.
+#   unknown  a commit is missing or git could not answer. Verdict DIVERGED,
+#            marked "ancestry unknown": BEHIND is only ever said on evidence,
+#            because a missing commit is the mg-5bd2 foreign-build case.
+# ALERT stays label-blind: past --stale-after a stale daemon is the alarm
+# whichever of these it is.
+ANCESTRY="unknown"
 have_commit() { "$GIT" -C "$REPO" cat-file -e "$1^{commit}" 2>/dev/null; }
 
 if ! have_commit "$RUNNING"; then
@@ -1180,9 +1197,17 @@ else
     n="$("$GIT" -C "$REPO" rev-list --count "$RUNNING..$REFERENCE" 2>/dev/null)"
     if [ -n "$n" ] && [ -z "${n//[0-9]/}" ]; then
         GAP_LINE="$n commit(s) between the running revision and the reference"
+        GAP_COUNT="$n"
     else
         GAP_LINE="unavailable — rev-list could not count $RUNNING..$REFERENCE"
     fi
+    # --is-ancestor exits 0 (yes), 1 (no), anything else (git failed). Only the
+    # first two are evidence; a failure leaves ANCESTRY unknown.
+    "$GIT" -C "$REPO" merge-base --is-ancestor "$RUNNING" "$REFERENCE" 2>/dev/null
+    case $? in
+        0) ANCESTRY="behind" ;;
+        1) ANCESTRY="foreign" ;;
+    esac
 fi
 
 # ---------------------------------------------------------------------------
@@ -1278,8 +1303,26 @@ EOF
 }
 
 if [ "$AGE" -le "$STALE_AFTER" ]; then
-    VERDICT="DIVERGED"
-    say "revision-probe: DIVERGED, within threshold — pogod is not on $REMOTE/$REF, first seen $(format_age "$AGE") ago (threshold $(format_age "$STALE_AFTER"))."
+    # Only the WORD depends on ancestry; the exit status (0), the stamp and the
+    # clock are the same for all three (mg-f85c0).
+    within="first seen $(format_age "$AGE") ago (threshold $(format_age "$STALE_AFTER"))"
+    case "$ANCESTRY" in
+        behind)
+            VERDICT="BEHIND"
+            VERDICT_NOTE="${GAP_COUNT:-?} commit(s) behind, same history"
+            say "revision-probe: BEHIND ${GAP_COUNT:-?} commit(s), within threshold — pogod runs an ancestor of $REMOTE/$REF, $within."
+            ;;
+        foreign)
+            VERDICT="DIVERGED"
+            VERDICT_NOTE="running revision is not an ancestor of the reference"
+            say "revision-probe: DIVERGED, within threshold — pogod runs a revision that is NOT an ancestor of $REMOTE/$REF (another history, or ahead of it), $within."
+            ;;
+        *)
+            VERDICT="DIVERGED"
+            VERDICT_NOTE="ancestry unknown"
+            say "revision-probe: DIVERGED (ancestry unknown), within threshold — pogod is not on $REMOTE/$REF and $REPO cannot say whether it is merely behind, $within."
+            ;;
+    esac
     say ""
     [ "$QUIET" -eq 1 ] || build_report
     finish 0

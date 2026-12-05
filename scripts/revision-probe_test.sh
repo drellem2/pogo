@@ -408,8 +408,10 @@ fi
 
 printf '%s %s %s\n' "$T0" "$C1" "$C3" > "$STAMP"
 run_probe --repo "$FRESH" --now "$NOW_YOUNG" --stale-after 24h --log "$LEDGER" >/dev/null 2>&1
-if grep -q ' DIVERGED ' "$LEDGER"; then
-    pass "a within-threshold divergence is DIVERGED in the ledger, not folded into OK"
+# C1 is an ancestor of C3, so the within-threshold word is BEHIND (mg-f85c0);
+# section 15 covers the DIVERGED arm. Either way it must not be folded into OK.
+if grep -q ' BEHIND ' "$LEDGER"; then
+    pass "a within-threshold divergence is its own verdict (BEHIND) in the ledger, not folded into OK"
 else
     fail "the within-threshold run did not record a distinct verdict — got: $(cat "$LEDGER" 2>&1)"
 fi
@@ -1191,6 +1193,71 @@ if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'whole repo (no path on the c
 else
     fail "the unresolvable case exited $rc (want 1, whole repo, announced) — output: $out"
 fi
+
+# --- 15. BEHIND vs DIVERGED — the within-threshold word follows ancestry (mg-f85c0)
+# Before mg-f85c0 pogod's within-threshold verdict was equal-or-not: a daemon one
+# commit behind on the SAME history and one built from a foreign history both read
+# DIVERGED, which disagreed with deploy-verify §4's ancestor rule and with this
+# script's own process axis. Four arms, all reachable, one fixture each:
+#   running == reference                   -> OK
+#   running an ancestor of the reference   -> BEHIND, with the count
+#   running present but NOT an ancestor    -> DIVERGED
+#   running absent from the checkout       -> DIVERGED (ancestry unknown) — BEHIND
+#                                             is never said without the evidence
+# Plus: ALERT stays label-blind — an old BEHIND is still ALERT, exit 1.
+FOREIGN="$(git -C "$FRESH" commit-tree "$(git -C "$FRESH" mktree </dev/null)" -m foreign </dev/null)" \
+    || pogo_sandbox_fail "could not create the foreign-history commit fixture"
+git -C "$FRESH" cat-file -e "$FOREIGN^{commit}" || pogo_sandbox_fail "the foreign commit is not an object in FRESH"
+if git -C "$FRESH" merge-base --is-ancestor "$FOREIGN" "$C3"; then
+    pogo_sandbox_fail "the foreign commit is an ancestor of C3 — section 15's premise does not hold"
+fi
+MISSING="9061f2220000000000000000000000000000beef"
+
+wt_verdict() {   # $1 = served revision, $2 = clock; sets WT_RC, WT_V (ledger verdict), WT_OUT
+    local l="$SANDBOX/ledger15.log"
+    rm -f "$l" "$STAMP"
+    serve_revision "$1"
+    printf '%s %s %s\n' "$T0" "$1" "$C3" > "$STAMP"
+    WT_OUT="$(run_probe --repo "$FRESH" --now "${2:-$NOW_YOUNG}" --stale-after 24h --log "$l")"; WT_RC=$?
+    WT_V="$(awk 'NR==1{print $4}' "$l" 2>/dev/null)"
+}
+wt_got() { printf 'rc=%s verdict=%s output: %s' "$WT_RC" "$WT_V" "$WT_OUT"; }
+
+wt_verdict "$C3"
+if [ "$WT_RC" = 0 ] && [ "$WT_V" = OK ]; then
+    pass "15a: running == reference reads OK"
+else
+    fail "15a: want rc 0 / OK — got $(wt_got)"
+fi
+
+wt_verdict "$C1"
+if [ "$WT_RC" = 0 ] && [ "$WT_V" = BEHIND ] && printf '%s' "$WT_OUT" | grep -q 'BEHIND 2 commit(s), within threshold'; then
+    pass "15b: running an ANCESTOR of the reference reads BEHIND with its count, not DIVERGED"
+else
+    fail "15b: want rc 0 / BEHIND 2 — got $(wt_got)"
+fi
+
+wt_verdict "$FOREIGN"
+if [ "$WT_RC" = 0 ] && [ "$WT_V" = DIVERGED ] && printf '%s' "$WT_OUT" | grep -q 'NOT an ancestor'; then
+    pass "15c: running a commit from ANOTHER history reads DIVERGED"
+else
+    fail "15c: want rc 0 / DIVERGED (not an ancestor) — got $(wt_got)"
+fi
+
+wt_verdict "$MISSING"
+if [ "$WT_RC" = 0 ] && [ "$WT_V" = DIVERGED ] && printf '%s' "$WT_OUT" | grep -q 'ancestry unknown'; then
+    pass "15d: a running commit absent from the checkout reads DIVERGED (ancestry unknown), never BEHIND"
+else
+    fail "15d: want rc 0 / DIVERGED (ancestry unknown) — got $(wt_got)"
+fi
+
+wt_verdict "$C1" "$NOW_OLD"
+if [ "$WT_RC" = 1 ] && [ "$WT_V" = ALERT ]; then
+    pass "15e: past the threshold a merely-BEHIND daemon is still ALERT — the alarm is label-blind"
+else
+    fail "15e: want rc 1 / ALERT — got $(wt_got)"
+fi
+rm -f "$STAMP"
 
 # --- tally -------------------------------------------------------------------
 echo
