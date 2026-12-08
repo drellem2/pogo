@@ -3305,8 +3305,8 @@ func TestPMTemplateIncludesRoadmapRegen(t *testing.T) {
 	if !strings.Contains(s, "git push origin main") {
 		t.Error("pm-template.md: expected the regen recipe to push to `origin main`")
 	}
-	if !strings.Contains(s, "git commit -m \"pm-") {
-		t.Error("pm-template.md: expected the regen recipe to commit with a `pm-<name>:` message")
+	if !strings.Contains(s, "git commit -m \"<your-name>: ") {
+		t.Error("pm-template.md: expected the regen recipe to commit with a `<your-name>:` message")
 	}
 }
 

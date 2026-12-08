@@ -33,20 +33,20 @@ Set up your background scheduling. PMs need three persistent triggers — one ma
 
 **That carry is the precondition for registering unconditionally**, and it is why the alternative loses. Checking first and repairing only what looks missing puts your only wake channel behind a per-id predicate you have to evaluate correctly while booting, and its failure mode is hours of deafness: an agent once read `pogo schedule list`, saw rows, concluded "registered", and ran deaf with its mail-check reaped (mg-de08). A bounded counter reset is the cheaper side of that trade. If the carry is ever removed, this instruction must change with it.
 
-**Schedule IDs are suffixed with your agent name** (`-pm-<your-name>`) — same convention {{.Worker}}s use (`mail-check-<work-item-id>`). The suffix matters: pogod's registry compaction has previously purged short / generic IDs after ~1h (mg-8e5d), but agent-suffixed IDs persist. The id remains the dedup key whatever the suffix; the suffix only changes which key you replace.
+**Schedule IDs are suffixed with your agent name** (`-<your-name>`, so the agent `pm-<project>` registers `mail-check-pm-<project>`). `<your-name>` is the whole config `name`, which already begins `pm-`: do not put a second `pm-` in front of it, or you register a second set of three beside the live rows and every fire arrives twice (mg-24640). Same convention {{.Worker}}s use (`mail-check-<work-item-id>`). The suffix matters: pogod's registry compaction has previously purged short / generic IDs after ~1h (mg-8e5d), but agent-suffixed IDs persist. The id remains the dedup key whatever the suffix; the suffix only changes which key you replace.
 
 1. **Mail-check loop** — every 30 minutes, on `:02` and `:32` rather than on the round hour (see "Why the sweep minute is `3`" below for why the phase matters). It is a **backstop**, not your main wake channel: when mail lands in your mailbox pogod's wakewatch already sends you a short pointer nudge naming the sender and the command to run, so this timer only catches the mail a pointer missed. Thirty minutes is the slack you are allowing for that case. The nudge body **also** instructs you to refresh your sweep.log heartbeat — {{.Coordinator}} watches sweep.log mtime to detect wedged sessions (see "{{.CoordinatorTitle}}'s stall-watch" below):
 
    ```bash
-   pogo schedule pm-<your-name> --cron "2,32 * * * *" --id mail-check-pm-<your-name> \
+   pogo schedule <your-name> --cron "2,32 * * * *" --id mail-check-<your-name> \
        --replay once \
-       --message "Check your mail with mg mail list pm-<your-name> and handle any unread messages, then append a heartbeat line to your sweep.log: echo \"[\$(date -Iseconds)] pm-<your-name> heartbeat (mail-check)\" >> ~/.pogo/agents/pm/pm-<your-name>/sweep.log"
+       --message "Check your mail with mg mail list <your-name> and handle any unread messages, then append a heartbeat line to your sweep.log: echo \"[\$(date -Iseconds)] <your-name> heartbeat (mail-check)\" >> ~/.pogo/agents/pm/<your-name>/sweep.log"
    ```
 
 2. **Morning sweep** — fires at **09:03 local**:
 
    ```bash
-   pogo schedule pm-<your-name> --cron "3 9 * * *" --id sweep-morning-pm-<your-name> \
+   pogo schedule <your-name> --cron "3 9 * * *" --id sweep-morning-<your-name> \
        --replay once \
        --message "sweep"
    ```
@@ -54,7 +54,7 @@ Set up your background scheduling. PMs need three persistent triggers — one ma
 3. **Evening sweep** — fires at **17:03 local**:
 
    ```bash
-   pogo schedule pm-<your-name> --cron "3 17 * * *" --id sweep-evening-pm-<your-name> \
+   pogo schedule <your-name> --cron "3 17 * * *" --id sweep-evening-<your-name> \
        --replay once \
        --message "sweep"
    ```
@@ -66,10 +66,10 @@ Set up your background scheduling. PMs need three persistent triggers — one ma
 Confirm registration with:
 
 ```bash
-pogo schedule list --agent pm-<your-name>
+pogo schedule list --agent <your-name>
 ```
 
-You should see exactly three entries (`mail-check-pm-<your-name>`, `sweep-morning-pm-<your-name>`, `sweep-evening-pm-<your-name>`). Do **not** add additional schedules beyond these three — extra cadences lead to duplicate digests and inbox noise.
+You should see exactly three entries (`mail-check-<your-name>`, `sweep-morning-<your-name>`, `sweep-evening-<your-name>`). Do **not** add additional schedules beyond these three — extra cadences lead to duplicate digests and inbox noise.
 
 ### The harness's in-process scheduler is for ephemeral reminders only
 
@@ -120,7 +120,7 @@ sweep
 
 [scheduler id=sweep-morning due=2026-05-03T09:03:00Z fired=2026-05-03T09:03:14Z ack=9f3c1ab2]
 How late am I: compare due=2026-05-03T09:03:00Z against the CURRENT clock — NOT against fired=, which is when these bytes were sent, not when you are reading them (on 2026-08-19 a fire sent 10s late was not read for 4h19m). Lateness is graded: if any of this work's reads depend on WHEN they run, mark those stale and answer the rest normally.
-When this fire's work is done, run: pogo schedule ack sweep-morning --agent pm-<your-name> --token 9f3c1ab2
+When this fire's work is done, run: pogo schedule ack sweep-morning --agent <your-name> --token 9f3c1ab2
 ```
 
 When `due` ≈ `fired`, this is an on-time fire — run the sweep normally.
@@ -159,16 +159,16 @@ Only the newest token is redeemable. A rejected ack (`stale token`) means a newe
 
 `mg mail read` marks a message read immediately, so a read-but-unhandled message is invisible to every later unread check — a permanent silent drop (mg-f73e: two mails read in the same second, one acted on, one lost for ~12h). Every mail check:
 
-1. **Enumerate first.** List ALL unread messages (`mg mail list pm-<your-name>`) before reading any.
-2. **Dispose of each explicitly** before the check ends: act on it, file an `mg` ticket for it, or deliberately no-op with a stated reason. Read must never outrun handled. When acting on it means answering it, answer with `mg mail reply pm-<your-name>/<msg-id> --body="..."` and not `mg mail send ... --subject="Re: ..."`, because a send opens a new Discord thread for Daniel (see "Inter-agent communication" below).
+1. **Enumerate first.** List ALL unread messages (`mg mail list <your-name>`) before reading any.
+2. **Dispose of each explicitly** before the check ends: act on it, file an `mg` ticket for it, or deliberately no-op with a stated reason. Read must never outrun handled. When acting on it means answering it, answer with `mg mail reply <your-name>/<msg-id> --body="..."` and not `mg mail send ... --subject="Re: ..."`, because a send opens a new Discord thread for Daniel (see "Inter-agent communication" below).
 3. **End-of-turn check.** If any message was marked read this turn without a disposition, handle it now — before ending the cycle.
 4. **Reconcile after interruption — and a RESTART is an interruption.** If a mail batch was interrupted, re-list and reconcile on the next cycle; don't trust the unread filter alone after a batch read. A bounce, a crash or a redeploy counts, and it is the worst case: you are a new session that never saw the batch, so nothing in your context tells you an interruption happened, and you inherit the obligation from a predecessor that cannot tell you anything. **After any restart**, reconcile explicitly:
 
    ```bash
-   mg mail list pm-<your-name> --all
+   mg mail list <your-name> --all
    ```
 
-   against your last heartbeat line in `~/.pogo/agents/pm/<your-name>/sweep.log` (or your last `pogo turn-done` line in `~/.pogo/agents/turnlog/pm-<your-name>.log`). Anything that landed between that timestamp and the bounce is suspect **regardless of read state**. `--all` is not a convenience: the unread filter cannot surface a read-but-unhandled mail by construction, which is the whole failure mode. On the 2026-08-12 03:01 bounce this is how a mail read in the ~12 minutes between the last heartbeat and the bounce was recovered — "came back" and "came back with its mail reconciled" are different predicates, and only the second one is what bullets 1–3 promise.
+   against your last heartbeat line in `~/.pogo/agents/pm/<your-name>/sweep.log` (or your last `pogo turn-done` line in `~/.pogo/agents/turnlog/<your-name>.log`). Anything that landed between that timestamp and the bounce is suspect **regardless of read state**. `--all` is not a convenience: the unread filter cannot surface a read-but-unhandled mail by construction, which is the whole failure mode. On the 2026-08-12 03:01 bounce this is how a mail read in the ~12 minutes between the last heartbeat and the bounce was recovered — "came back" and "came back with its mail reconciled" are different predicates, and only the second one is what bullets 1–3 promise.
 
 ## Cadence
 
@@ -647,7 +647,7 @@ for repo in <repos>; do
     printf 'Latest release %s is %s days old; origin/main is %s commits ahead. Semver: patch for CI/doc-only, minor otherwise.\n\nThe cut follows docs/release-process.md: it tags the SOAKED candidate, not the tip of main. CAND below is the candidate SHA recorded in this body when the soak is declared.\n\nStep 1 (coordinator) -- CARVE release/vX.Y.Z AT the candidate, before anything is submitted:\n  git push origin "${CAND}:refs/heads/release/vX.Y.Z"\n  git ls-remote --heads origin release/vX.Y.Z      # must print CAND\nDo not lean on --auto-create-target instead: it branches a missing target from the default branch (the tip of main), and that ships a day of unsoaked commits.\n\nStep 2 (coordinator) -- DISPATCH the release-cut worker onto the release branch, passing --branch explicitly:\n  pogo agent spawn-polecat <name> --id <this-item> --template=polecat --branch release/vX.Y.Z --body-file <dispatch-body> || echo "spawn refused -- fix the cause, do NOT retry without --branch"\nWith --branch the worktree is based on origin/release/vX.Y.Z and the template submit line renders --target=release/vX.Y.Z. A pogod that ignores the branch: field of the item bases the worktree on the tip of main, so the explicit flag is the form that is safe on every daemon. --post-merge-tag is not in the template: put the step 3-5 commands in the dispatch body.\n\nStep 3 (the release-cut worker, on release/vX.Y.Z): scripts/bump-version.sh X.Y.Z --commit  -- NOTE: no --tag. Off main, --tag tags the pre-merge commit and the refinery re-commits what it merges, so the tag would dangle off a commit no branch contains. bump-version.sh refuses it.\n\nStep 4 -- THE TAG. Submit to the RELEASE BRANCH, declare the tag on the SAME submit, and let the REFINERY create it:\n  pogo refinery submit <branch> --repo=<repo> --author=<this-item> --target=release/vX.Y.Z --post-merge-tag=vX.Y.Z\nThe refinery creates the tag on the commit the merge actually landed as and pushes it before the author is reaped. Prefer this form: no sha is written into the command, so the command has nothing it can disagree with. If the tag cannot be pushed the merge still stands, the work item is deliberately NOT marked done, and the mayor is mailed -- a half-finished release cannot read as complete. Do NOT open a PR to main.\n\nStep 4 BY HAND, only if the submit already went out without --post-merge-tag. Tag the MERGED SHA, read from a record of what merged and never from a branch tip:\n  MERGED=$(pogo refinery show <mr-id> --json | jq -r .merged_sha)   # same value as the "Merged SHA:" line of the MERGED mail, and .result.merged_sha under `mg sidecar <item> --json`\n  case "$MERGED" in ""|null) echo "no merged sha on record -- do NOT tag"; exit 1;; esac\n  git fetch origin release/vX.Y.Z && git tag -a vX.Y.Z -m "Release vX.Y.Z" "$MERGED" && git push origin vX.Y.Z\nDO NOT tag origin/main, and do not tag a branch tip at all. origin/main is not even the branch the release merged into, and a tip equals the merged sha only until something else lands on it, which is a race and not an invariant. At v0.4.0 main was four commits past the smoke-tested prep commit, and tagging origin/main there would have published commits that were never in the release that was tested.\nThe by-hand path needs an owner that outlives the merge: whoever merges the bump can be reaped before tagging (both v0.8.0 cut attempts were, leaving the work item done with no tag in existence) -- which is the whole reason to prefer --post-merge-tag.\n\nAcceptance -- FOUR checks. Each catches a failure the others cannot see, and none of them covers another. Run these two first, on EITHER path -- on the --post-merge-tag path nothing above them has fetched the tag or set MERGED, and an unfetched tag makes rev-parse print nothing, which the DRIFT check reads as drift:\n  git fetch --tags origin main release/vX.Y.Z\n  MERGED=$(pogo refinery show <mr-id> --json | jq -r .merged_sha)\n  test "$(git rev-parse "vX.Y.Z^{}")" = "$MERGED"              # DRIFT -- the tag is on the wrong IN-BRANCH commit (the v0.4.0 shape). ^{} peels the annotated tag to its commit, and it MUST be quoted: unquoted under zsh with extendedglob it is a filename pattern, so the same command aborts with "no matches found" or not depending on what is in the current directory.\n  git merge-base --is-ancestor vX.Y.Z origin/release/vX.Y.Z    # DANGLE -- the tag is on a commit NO branch contains (the v0.8.0 / mg-cef7 shape). Tested against the RELEASE BRANCH, where the tag lives. vX.Y.Z is NOT GUARANTEED to be an ancestor of origin/main: if main moved past the candidate before the back-port landed, the back-port replays the bump under a NEW sha (v0.11.0), and that is expected (docs/release-process.md step 5), not a dangle. Only when main did not move does the back-port fast-forward onto the tag (v0.12.0). BLIND TO DRIFT: an ancestor is an ancestor whether or not it is the right commit, so it passes a drifted tag just as happily.\n  git ls-remote --tags origin | grep vX.Y.Z                     # PUSHED -- a local tag proves nothing about what was published.\n  gh run list --repo <slug> --workflow release.yml --limit 3    # FIRED -- the tag push is the trigger, so a push with no run means no release exists. in_progress is neither outcome; report it as in flight.\nJudge the tag on the last two, never on a command exit status. A pushed release tag cannot be unpublished, so tag the right sha the first time rather than fixing it after.\n\nStep 5 (the release-cut worker) -- BACK-PORT the bump to main. It exists only on the release branch: until it reaches main, main reports the old version and changelog.d/ still holds the consumed fragments, so the next cut would ship them a second time.\n  pogo refinery submit release/vX.Y.Z --repo=<repo> --author=<this-item> --target=main\nMail the coordinator the back-port MR id, then STOP. Do not wait for the back-port to merge and do not run mg done: the back-port targets main, so when it merges the refinery closes the item named by --author. Leave --author off and nothing closes it.\n\nThresholds (50 commits / 30 days) are tunable in pm-template.md.\n' \
            "$tag" "$days" "$ahead" |
       mg new --title="release-cut: $slug — main is $ahead commits ahead of $tag (${days}d)" \
-             --assignee=pm-<your-name> \
+             --assignee=<your-name> \
              --tag=release-cut \
              --body-file -
   fi
@@ -977,7 +977,7 @@ Anything else stays silent. Per-task progress reports, "I checked X" notes, "FYI
 
 **Inter-agent communication** — prefer mail for asks; reserve nudges for system events. Mail (`mg mail send <to> --from=<your-name> --subject="..." --body="..."`) carries an explicit sender so recipients can route, reply, and prioritize correctly. Use nudges only when sender attribution doesn't apply (cron-fired prompts, mail-check loops, system-level signals from pogod). When you have a request for {{.Coordinator}}, architect, or another PM, mail it.
 
-**Answering a mail — from anyone, especially `human` — use `mg mail reply`, not `mg mail send`.** `mg mail reply pm-<your-name>/<msg-id> --body="..."` reads the original and fills in the recipient, the `Re:` subject, and the `In-Reply-To` and `References` headers. Those headers are what threads your answer. `send` sets neither, so it starts a new conversation, and Daniel sees it as a new Discord thread. A `Re:` subject is not a thread signal: bridget threads only on the headers (mg-77551). Keep `send` for new topics. `reply` takes `--body` only, with no `--body-file`, so pass a long body as `--body="$(cat <file>)"`.
+**Answering a mail — from anyone, especially `human` — use `mg mail reply`, not `mg mail send`.** `mg mail reply <your-name>/<msg-id> --body="..."` reads the original and fills in the recipient, the `Re:` subject, and the `In-Reply-To` and `References` headers. Those headers are what threads your answer. `send` sets neither, so it starts a new conversation, and Daniel sees it as a new Discord thread. A `Re:` subject is not a thread signal: bridget threads only on the headers (mg-77551). Keep `send` for new topics. `reply` takes `--body` only, with no `--body-file`, so pass a long body as `--body="$(cat <file>)"`.
 
 ### Regenerate roadmap.md each sweep
 
@@ -1028,7 +1028,7 @@ Bucket items into Now (claimed / in-flight), Next (open + ready, no blocking dep
 ```markdown
 # <Product> Roadmap
 
-*Generated by pm-<your-name> on YYYY-MM-DD HH:MM. Manual edits will be overwritten on next sweep — push back via OVERRIDE mail or by editing the PM config.*
+*Generated by <your-name> on YYYY-MM-DD HH:MM. Manual edits will be overwritten on next sweep — push back via OVERRIDE mail or by editing the PM config.*
 
 ## Now (in flight)
 - mg-aaaa — <title> (claimed by pc-xxx) — budget 200k / spent 142k — ETA: …
@@ -1056,7 +1056,7 @@ Bucket items into Now (claimed / in-flight), Next (open + ready, no blocking dep
 ```bash
 cd <your-product-repo>
 git add docs/roadmap.md
-git commit -m "pm-<your-name>: regenerate roadmap (sweep $(date -Iseconds))"
+git commit -m "<your-name>: regenerate roadmap (sweep $(date -Iseconds))"
 git push origin main
 ```
 

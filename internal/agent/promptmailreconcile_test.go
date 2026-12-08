@@ -181,7 +181,7 @@ func TestMailReconcileRuleNamesTheRestartAndItsInstrument(t *testing.T) {
 }
 
 // The reconcile instruction is addressed to a specific mailbox, and the mailbox
-// name is per-prompt: `{{.Coordinator}}` for the coordinator, `pm-<your-name>`
+// name is per-prompt: `{{.Coordinator}}` for the coordinator, `<your-name>`
 // for the PM template, `doctor` for doctor. A copy-paste that leaves another
 // agent's name in the command sends the reader to a box that is not theirs —
 // and `mg mail list` exits 0 on a mailbox that never existed, so the mistake is
@@ -192,7 +192,7 @@ func TestReconcileInstrumentNamesTheReadersOwnMailbox(t *testing.T) {
 	// unread check, so the two cannot drift apart.
 	want := map[string]*regexp.Regexp{
 		"mayor.md":          regexp.MustCompile(`mg mail list \{\{\.Coordinator\}\} --all`),
-		"pm/pm-template.md": regexp.MustCompile(`mg mail list pm-<your-name> --all`),
+		"pm/pm-template.md": regexp.MustCompile(`mg mail list <your-name> --all`),
 		"crew/doctor.md":    regexp.MustCompile(`mg mail list doctor --all`),
 	}
 	for p, re := range want {
