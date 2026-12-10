@@ -208,8 +208,17 @@ func Analyze(name, src string) []Finding {
 // referencesInstalledBinary reports whether any line names pogo/pogod outside
 // a `go run` route. `go run ./cmd/pogo` mentions pogo but is the remedy, not
 // the hazard.
+// A path segment named pogo/pogod that is followed by `/` is a DIRECTORY —
+// `$HOME/.pogo/bin/x`, `$POGO_HOME/...` — not the installed binary. `\b`
+// treats `/` as a boundary, so candidateRe alone reads `.pogo/bin/scanner` as
+// a call to pogo; hooks/pre-push (mg-13ba5) runs a box-local scanner from
+// ~/.pogo/bin and calls no pogo at all. Directory segments are removed before
+// the candidate test; a path that ENDS in pogo/pogod still counts.
+var dirSegmentRe = regexp.MustCompile(`\b(pogod|pogo)/`)
+
 func referencesInstalledBinary(code []string) bool {
 	for _, l := range code {
+		l = dirSegmentRe.ReplaceAllString(l, "/")
 		if !candidateRe.MatchString(l) {
 			continue
 		}

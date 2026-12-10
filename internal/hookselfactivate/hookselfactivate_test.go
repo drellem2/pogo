@@ -350,6 +350,19 @@ func TestSyntheticShapes(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "a .pogo/ directory in a path is not the binary — hooks/pre-push's shape",
+			src: "#!/bin/sh\n" +
+				"for c in \"$POGO_HOME/bin/scan\" \"$HOME/.pogo/bin/scan\"; do\n" +
+				"    [ -x \"$c\" ] && exec \"$c\"\n" +
+				"done\n",
+			want: nil,
+		},
+		{
+			name: "a path that ENDS in pogo is still the binary, even under a .pogo/ dir",
+			src:  "#!/bin/sh\n\"$HOME/.pogo/bin/pogo\" check-commit-body \"$1\"\n",
+			want: []Kind{KindNoSourceRoute},
+		},
+		{
 			name: "prose in a comment is not a code path",
 			src: "#!/bin/sh\n" +
 				"# The old version asked `command -v pogo` and stopped there.\n" +
