@@ -63,6 +63,18 @@ func fakePi(t *testing.T, loads bool) (bin, counter string) {
 	return bin, counter
 }
 
+// generousPreflightBound lifts the preflight bound for a test that is not
+// about the bound (mg-a7ca9). The production 5s bound is a wall-clock limit on
+// a forked shell script; under a cold full ./build.sh (load ~4.5, a fresh
+// script's first exec assessed by the OS) the stand-ins below were killed by
+// it, and the tests failed with "timed out: true" on a correct tree. Only
+// TestPreflightTimeoutIsNotCachedForGood exercises the bound, and it sets its
+// own.
+func generousPreflightBound(t *testing.T) {
+	t.Helper()
+	t.Cleanup(pi.SetPreflightTimeoutsForTest(2*time.Minute, time.Hour))
+}
+
 func runs(t *testing.T, counter string) int {
 	t.Helper()
 	data, err := os.ReadFile(counter)
@@ -80,6 +92,7 @@ func TestSubmitReceiptArgsWritesUnderPogoHome(t *testing.T) {
 	t.Setenv("POGO_HOME", home)
 	pi.SetSubmitReceiptEnabled(true)
 	pi.ResetPreflightCacheForTest()
+	generousPreflightBound(t)
 	bin, _ := fakePi(t, true)
 
 	args, err := pi.SubmitReceiptArgs(bin, []string{"/bin/pogo", "hook", "prompt-submit"})
@@ -116,6 +129,7 @@ func TestPreflightFailureLeavesOffTheFlag(t *testing.T) {
 	t.Setenv("POGO_HOME", t.TempDir())
 	pi.SetSubmitReceiptEnabled(true)
 	pi.ResetPreflightCacheForTest()
+	generousPreflightBound(t)
 	bin, _ := fakePi(t, false)
 	args, err := pi.SubmitReceiptArgs(bin, []string{"/bin/pogo", "hook", "prompt-submit"})
 	if err == nil {
@@ -132,6 +146,7 @@ func TestPreflightIsCachedPerBinary(t *testing.T) {
 	t.Setenv("POGO_HOME", t.TempDir())
 	pi.SetSubmitReceiptEnabled(true)
 	pi.ResetPreflightCacheForTest()
+	generousPreflightBound(t)
 	bin, counter := fakePi(t, true)
 	hook := []string{"/bin/pogo", "hook", "prompt-submit"}
 	for i := 0; i < 3; i++ {
@@ -217,23 +232,36 @@ func TestPreflightTimeoutIsNotCachedForGood(t *testing.T) {
 	}
 }
 
-// slowPi writes a stand-in pi that announces it started (by creating
-// started), sleeps for delay, and then loads the extension.
-func slowPi(t *testing.T, delay string) (bin, started, counter string) {
+// gatedPi writes a stand-in pi that announces it started (by creating
+// started), waits until the test creates release, and then loads the
+// extension. The test, not a sleep, decides how long the run lasts, so "the
+// run is still in progress" is a fact rather than a race against the clock
+// (mg-a7ca9). If the test dies before releasing it, the preflight bound kills
+// it.
+func gatedPi(t *testing.T) (bin, started, release, counter string) {
 	t.Helper()
 	dir := t.TempDir()
-	bin, started, counter = filepath.Join(dir, "pi"), filepath.Join(dir, "started"), filepath.Join(dir, "runs")
-	body := "#!/bin/sh\necho run >> " + counter + "\ntouch " + started + "\nsleep " + delay + "\n" +
+	bin, started, release, counter = filepath.Join(dir, "pi"), filepath.Join(dir, "started"),
+		filepath.Join(dir, "release"), filepath.Join(dir, "runs")
+	body := "#!/bin/sh\necho run >> " + counter + "\ntouch " + started + "\n" +
+		"while [ ! -e " + release + " ]; do sleep 0.05; done\n" +
 		"[ -n \"$" + pi.ProbeEnv + "\" ] && echo ok > \"$" + pi.ProbeEnv + "\"\nexit 0\n"
 	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return bin, started, counter
+	return bin, started, release, counter
+}
+
+func touch(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func waitForFile(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
 	for {
 		if _, err := os.Stat(path); err == nil {
 			return
@@ -254,6 +282,7 @@ func TestPreflightRunDoesNotBlockOtherKeys(t *testing.T) {
 	t.Setenv("POGO_HOME", t.TempDir())
 	pi.SetSubmitReceiptEnabled(true)
 	pi.ResetPreflightCacheForTest()
+	generousPreflightBound(t)
 	hook := []string{"/bin/pogo", "hook", "prompt-submit"}
 
 	fast, _ := fakePi(t, true)
@@ -261,7 +290,11 @@ func TestPreflightRunDoesNotBlockOtherKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	slow, started, _ := slowPi(t, "3")
+	// The slow run cannot finish until release exists, and release is created
+	// only after the cached call has returned. So a cached call that waited on
+	// it would wait forever, and the 30s watchdog below is a failure bound,
+	// not a timing assumption.
+	slow, started, release, _ := gatedPi(t)
 	slowDone := make(chan error, 1)
 	go func() { _, err := pi.SubmitReceiptArgs(slow, hook); slowDone <- err }()
 	waitForFile(t, started)
@@ -274,10 +307,12 @@ func TestPreflightRunDoesNotBlockOtherKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 	case err := <-slowDone:
-		t.Fatalf("the cached call waited for another binary's preflight to finish (slow err=%v)", err)
-	case <-time.After(2500 * time.Millisecond):
+		t.Fatalf("the slow preflight finished before it was released (err=%v)", err)
+	case <-time.After(30 * time.Second):
+		touch(t, release)
 		t.Fatal("the cached call waited on another binary's preflight run")
 	}
+	touch(t, release)
 	if err := <-slowDone; err != nil {
 		t.Fatal(err)
 	}
@@ -289,13 +324,21 @@ func TestConcurrentPreflightsOfOneKeyRunOnce(t *testing.T) {
 	t.Setenv("POGO_HOME", t.TempDir())
 	pi.SetSubmitReceiptEnabled(true)
 	pi.ResetPreflightCacheForTest()
+	generousPreflightBound(t)
 	hook := []string{"/bin/pogo", "hook", "prompt-submit"}
-	bin, _, counter := slowPi(t, "0.5")
+	bin, started, release, counter := gatedPi(t)
 
+	// The run is held open until every caller has had time to join it. A
+	// caller that arrives after it finishes reads the cached verdict, so the
+	// count is 1 either way; the pause only makes the shared-run path the one
+	// exercised, and no wall-clock bound can fail the test.
 	errs := make(chan error, 4)
 	for i := 0; i < 4; i++ {
 		go func() { _, err := pi.SubmitReceiptArgs(bin, hook); errs <- err }()
 	}
+	waitForFile(t, started)
+	time.Sleep(200 * time.Millisecond)
+	touch(t, release)
 	for i := 0; i < 4; i++ {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
@@ -315,6 +358,7 @@ func TestPreflightLoadsTheTextItIsKeyedOn(t *testing.T) {
 	t.Setenv("POGO_HOME", t.TempDir())
 	pi.SetSubmitReceiptEnabled(true)
 	pi.ResetPreflightCacheForTest()
+	generousPreflightBound(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "pi")
 	body := "#!/bin/sh\n[ \"$2\" = \"" + pi.ExtensionPath() + "\" ] && exit 0\n" +
