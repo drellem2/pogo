@@ -84,6 +84,17 @@ issues as `Refs owner/repo#N`, or add `Closing-ref-ack: <ref> — <why>` when th
 closure is deliberate. The refinery runs the same check on every merge, so this
 hook is an early warning rather than the guarantee.
 
+The `pre-push` hook runs the box-local public-mirror word scan over the commits
+being pushed and refuses the push on a hit. This repository is mirrored to
+public GitHub and branches are pushed there before the refinery merges them, so
+the refinery's own run of the same scan (an extra gate at merge) comes too late
+to keep a branch private; GitHub keeps serving a pushed sha even after the
+branch is deleted. The hook carries no word list and no matching of its own: it
+invokes the scanner at `$POGO_HOME/bin/public-mirror-scan` (or
+`~/.pogo/bin/public-mirror-scan`) through the refinery's extra-gate interface,
+and is a silent no-op on any machine where that scanner is absent. Tests:
+`internal/prepushhook`.
+
 The refinery also reads the **pull request body**, not just the commits: a
 `Resolves #N` there closes the whole issue when the PR merges, and no hook can
 see it because it is in no commit. Cite the issue as `Refs owner/repo#N` in PR

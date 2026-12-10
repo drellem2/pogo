@@ -1,0 +1,99 @@
+#!/bin/sh
+# pre-push hook: run the box-local public-mirror word scan over the commits
+# being pushed, and refuse the push on a hit (mg-13ba5).
+#
+# Install: git config core.hooksPath hooks
+#
+# Why this runs at push and not only at merge: the refinery already runs the
+# same scan as an extra gate on every merge, but this repo's branches are
+# pushed to public GitHub BEFORE the refinery sees them. A gate at merge cannot
+# protect a branch that was public first, and GitHub keeps serving a pushed sha
+# after the branch is deleted. The only real fix is to refuse the push.
+#
+# What it runs: the same scanner binary the refinery runs, through the same
+# interface (POGO_GATE_BASE / POGO_GATE_HEAD / POGO_GATE_TARGET in the
+# environment, cwd inside the repo). This hook does no word matching of its
+# own and carries no word list: the list stays box-local, beside the scanner.
+# The scanner never prints the matched word, only locations and entry numbers.
+#
+# Where the scanner is looked for, first hit wins:
+#   $POGO_HOME/bin/public-mirror-scan
+#   $HOME/.pogo/bin/public-mirror-scan
+# When neither exists (another machine, a collaborator's clone) the hook is a
+# silent no-op and the push proceeds.
+#
+# What "the commits being pushed" means, per ref git hands us on stdin:
+#   - a deletion pushes nothing and is skipped;
+#   - an update of a ref whose old remote sha we have locally scans
+#     <remote sha>..<local sha>;
+#   - a new ref (or an old sha we do not have, e.g. a force-push over commits
+#     never fetched) scans from the remote's default branch as we last fetched
+#     it: everything on the pushed ref that the remote's default branch lacks.
+#     That is a superset of what is new to the remote, which errs toward
+#     scanning more, never less.
+# If no base can be found at all, or the scanner exits with a setup error, the
+# push is REFUSED rather than scanning nothing and passing.
+#
+# Bypass, deliberately and visibly: git push --no-verify. The refinery still
+# runs the scan at merge, but by then the branch is already public.
+
+remote="${1:-origin}"
+
+scanner=""
+for cand in "${POGO_HOME:+$POGO_HOME/bin/public-mirror-scan}" "${HOME:+$HOME/.pogo/bin/public-mirror-scan}"; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+        scanner="$cand"
+        break
+    fi
+done
+[ -n "$scanner" ] || exit 0
+
+zero=0000000000000000000000000000000000000000
+
+# default_base prints the remote's default branch as last fetched, or nothing.
+default_base() {
+    for ref in "refs/remotes/$remote/HEAD" "refs/remotes/$remote/main" "refs/remotes/$remote/master"; do
+        if sha=$(git rev-parse --verify --quiet "$ref^{commit}"); then
+            echo "$sha"
+            return 0
+        fi
+    done
+    return 1
+}
+
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "$local_sha" ] || continue
+    # A deletion: nothing is pushed. (Compare against all-zero of any length,
+    # so a sha256 repository's longer null id is recognised too.)
+    case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+
+    base=""
+    case "$remote_sha" in
+        *[!0]*)
+            if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+                base="$remote_sha"
+            fi
+            ;;
+    esac
+    if [ -z "$base" ]; then
+        base=$(default_base) || base=""
+    fi
+    if [ -z "$base" ]; then
+        echo "pre-push: REFUSING $local_ref -> $remote_ref: cannot find a base to scan from" >&2
+        echo "pre-push: (no refs/remotes/$remote/HEAD, main or master; run git fetch $remote)" >&2
+        status=1
+        continue
+    fi
+
+    out=$(POGO_GATE_BASE="$base" POGO_GATE_HEAD="$local_sha" POGO_GATE_TARGET="$remote/$remote_ref" "$scanner" 2>/dev/null)
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf '%s\n' "$out" >&2
+        echo "pre-push: REFUSING $local_ref -> $remote_ref: the box-local public-mirror word scan exited $rc" >&2
+        echo "pre-push: this remote is public. Rewrite the flagged added lines / commit messages before pushing." >&2
+        status=1
+    fi
+done
+
+exit "$status"
