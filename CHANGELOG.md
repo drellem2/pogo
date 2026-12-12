@@ -30,8 +30,8 @@ is the curated, human-readable summary kept in sync at each release cut.
   half days. Dispatch-gated assignees are skipped. Mutable and routable as
   `stall_watch.orphaned_claim`.
 
-- **`[turn_watch] max_age` and `hold_down` are configurable (pogo#296).**
-  turn-watch escalates a crew agent that stopped completing turns — the
+- **`[turn_watch] max_age` and `hold_down` are configurable (pogo#296,
+  mg-a3f24).** turn-watch escalates a crew agent that stopped completing turns — the
   coordinator to the escalation box — after `max_age` (default 3h) plus
   `hold_down` (default 30m). Both keys now accept a positive duration, so an
   operator can get a faster escalation without any restart. Shorter means
