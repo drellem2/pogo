@@ -10,6 +10,8 @@ is the curated, human-readable summary kept in sync at each release cut.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-12
+
 ### Added
 
 - **Agents get their own pid as `$POGO_PID` (mg-4a941).** pogod starts every
@@ -41,6 +43,71 @@ is the curated, human-readable summary kept in sync at each release cut.
   `turn-watch enabled` startup line names the values in force. Defaults are
   unchanged.
 
+- **The repo's `pre-push` hook can run a word scan of your own before a branch
+  goes public (mg-13ba5).** For people working on pogo itself with
+  `core.hooksPath` set to `hooks`: if an executable `public-mirror-scan` exists in
+  `$POGO_HOME/bin` or `~/.pogo/bin`, the hook runs it over the commits being
+  pushed and refuses the push on a hit. It uses the same environment variables as
+  the refinery's extra gates, so one scanner serves both. With no scanner
+  installed, pushes are unchanged. See CONTRIBUTING.md.
+
+- **A mail can be joined to the worker it caused (drellem2/pogo#307,
+  mg-c7ab6).** When a work item carries a tag `mail:<MSG-ID>`, pogod copies the
+  id onto that worker's `agent_spawn_requested`, `agent_spawned`,
+  `agent_stopped`, `agent_crashed` and `agent_restarted` events as
+  `details.corr`. The shipped coordinator prompt now adds that tag to items it
+  files from mail. `[events] corr_tag_prefix` sets a different prefix, and `""`
+  turns it off. An item with no matching tag gets no `corr`. See
+  docs/CONFIGURATION.md and docs/event-log.md.
+
+- **`wake_pointer_sent` carries `corr` when your tags hold mail ids
+  (drellem2/pogo#310, mg-53e2f).** With the default `mail:` prefix, the event for
+  a mail pointer carries `details.corr` equal to its `msg_id`, so it joins to the
+  worker's events. `[events] corr_is_msg_id` states that the tag values are mail
+  ids. A config file that sets its own `corr_tag_prefix` turns it off unless it
+  also sets `corr_is_msg_id = true`, so the pointer never carries a `corr` that
+  could not match.
+
+- **`POST /agents/{name}/resize` sets an agent's PTY size over HTTP (drellem2/pogo#298, mg-834cf).** Send a JSON `{"cols","rows"}` body and pogod applies it with the same `applyResize` that local attach and the WebSocket terminal use. A remote attach plane can now size an agent's terminal, so its raw-socket attach no longer stairsteps. Unknown, not-running or PTY-less agents answer 404, which callers treat as a no-op. A missing, zero, negative or over-65535 dimension answers 400 rather than a silent no-op. A repeat of the current size sends no SIGWINCH.
+
+- **Nudges to pi agents are confirmed by a submission receipt
+  (drellem2/pogo#294, mg-e0a54).** pogod could confirm a nudge to a Claude Code
+  agent but not to a pi agent, where it waited for the terminal to go idle and
+  refused the nudge while pi's screen was redrawing. pogod now starts pi with a
+  small extension that ships inside the binary (`-e <path>`), and the extension
+  reports each submitted prompt. The mid-session wedge detector can judge pi
+  agents too. Nothing is installed by you or written into the agent's working
+  directory. `[agents] pi_receipt_hook = false` turns it off. A command that
+  starts with a wrapper rather than `pi` itself gets no receipt, and pogod logs
+  why. A receipt means pi received the prompt, not that it accepted it. See
+  docs/CONFIGURATION.md.
+
+- **pogod checks the pi receipt extension before starting pi with it
+  (mg-c8aa0, mg-e0a54).** pi exits at startup if an extension fails to load, so
+  pogod first runs `pi -e <extension> --list-models`, once per pi binary and
+  extension version (about half a second, limited to 5s). If the check fails,
+  pogod logs why and starts pi without the extension, on the old wait-for-idle
+  nudges. A restart decides again, so upgrading pi cannot leave an agent
+  crash-looping on a stale flag. The check holds no registry lock, so a slow one
+  delays only the spawns waiting on it.
+
+- **Host-local extra refinery gates per repo (mg-fb7df).** `[refinery.repos."<repo>"] extra_gates = ["<command>", ...]` in host config names quality gates that run after a repo's in-tree gates, in the same worktree, keyed by repo directory name or absolute path. They get `POGO_GATE_BASE`, `POGO_GATE_HEAD` and `POGO_GATE_TARGET`, so a gate can scan the diff and commit messages a merge would add. It is for checks that cannot live in the gated repo itself. pogod re-reads the section on every merge. With no such section, gating is unchanged. See docs/CONFIGURATION.md.
+
+### Changed
+
+- **Quieter scheduling defaults (drellem2/pogo#299, mg-91fe8).** The PM template's mail-check is now a 30-minute backstop (`2,32 * * * *`) behind wake-watch's pointer nudges, instead of every 10 minutes; a PM keeps its old cadence until it re-registers. A mail-check fire whose terminal wake the wake-cycle policy declines is now dropped instead of mailed (`nudge_delivery = "suppressed"` on `scheduler_fire_delivered`), since a mailed "check your mail" is a turn with nothing to do; sweeps and one-shot reminders still fall back to mail. The prompts describe the `mg schedule` sweep as an hourly backstop, since `mg` opens elapsed snoozes on every call. docs/CONFIGURATION.md gains a "Quiet defaults" section naming each lever.
+
+### Removed
+
+- **Removed the Emacs and Neovim editor integrations (out of scope)
+  (mg-3e76a).** The last commit that contains them is
+  dc14d86ddca5b0ec27f1cc3b826ea89db217b178; restore them with
+  `git checkout dc14d86ddca5b0ec27f1cc3b826ea89db217b178 -- emacs nvim docs/emacs.md docs/neovim.md`.
+  The `emacs-test` and `nvim-test` CI jobs, the Neovim step in `test.sh`, and
+  the Emacs/Neovim steps in `install.sh` (including the `--with-editors` flag,
+  which installed only those two and is now ignored like any unknown flag) are
+  gone with them. VS Code, tmux and the shell integrations are unaffected.
+
 ### Fixed
 
 - **revision-probe's process axis counts only commits touching the subject's
@@ -68,6 +135,65 @@ is the curated, human-readable summary kept in sync at each release cut.
   is refused. Fresh starts (`pogo agent start`, `wake`, auto-start) already
   re-synthesized. Frontmatter-derived settings (`env`, `model`, provider) are
   still the ones captured at start, as before.
+
+- **The nightly runner's "terminated (SIGTERM)" line now reaches the deploy log when the SIGTERM lands mid git step (mg-14fe1).** The TERM trap wrote to whatever stderr was at that moment, and inside a git step that is the step's stderr capture, which the exit trap deletes. A deadline-ended night therefore showed the watchdog's `deadline: ...` lines but never the runner's own record that it was terminated. The runner now saves its stderr on fd 8 when it arms its traps. The TERM trap writes to fd 8, and the exit trap restores stderr from it before it does any of its bookkeeping. Exit codes and the deadline behaviour are unchanged. As with any runner fix, it is not live until `pogo service install-deploy` refreshes `~/.pogo/bin/pogo-deploy.sh`.
+
+- **Agent lifecycle events record `work_item_id` (drellem2/pogo#307,
+  mg-1bc90).** `agent_spawned`, `agent_stopped`, `agent_crashed` and
+  `agent_restarted` were documented as carrying it but did not. Agents with no
+  work item, such as crew, still leave the field out. Events written before this
+  release lack it.
+
+- **The PM prompt no longer leads a PM to register its schedules twice
+  (mg-24640).** The template wrote the agent as `pm-<your-name>` although the name
+  already starts with `pm-`. A PM that followed it literally registered
+  `mail-check-pm-pm-<project>` beside `mail-check-pm-<project>`, and every fire
+  arrived twice. If `pogo schedule list` shows ids containing `pm-pm-`, remove
+  them.
+
+- **The activation report's launchd scope line records owners for `com.pogo.bridget-prune` and `com.pogo.gh-ci` (mg-5d319).** Both were loaded and reported as "2 with NONE" (no recorded exclusion reason). bridget-prune is installed by the bridget repo's `install.sh --prune-launchd` (mg-eb78f), and gh-ci by another repo's `install.sh` (mg-9fcc8), so neither has a plist this build renders. They now carry the same owner reasons as `com.pogo.bridget` and `com.pogo.gh-issues`.
+
+- **The cap on blocked-item reminders holds across re-blocks and restarts
+  (drellem2/pogo#300, mg-bb9eb).** stall-watch forgot how many reminders it had
+  sent whenever an item was briefly unblocked or pogod restarted, so one item
+  drew 10 notices in 15 hours against a cap of 4. The count is now kept per item
+  and blocking agent, and saved in
+  `$POGO_HOME/stallwatch/blocked-reminders.json`. Blocking the item on a different
+  agent starts a fresh count. If the file cannot be read, pogod logs why and
+  starts with no counts, so no reminder is lost.
+
+- **A saved reminder count expires 24 hours after its block clears
+  (mg-78e34).** `[stall_watch] blocked_reminder_count_ttl` sets the period, and
+  the count is dropped sooner if the item is done. Time while pogod is down counts
+  too, so an item blocked again after a long outage starts fresh. Switching
+  pogod to index-only mode and back does not reset the counts.
+
+- **`pogo check-stranded` judges each item against its own target branch
+  (mg-929cf).** It ignored the item's `branch:` field, so it compared
+  release-branch work with the default branch and printed a submit command with no
+  `--target`. It now compares against that field and prints
+  `--target=<branch>`. Passing `--target` yourself still overrides the
+  comparison.
+
+- **The refinery no longer overstates a gate's CPU use on a busy host
+  (mg-ad6db).** When `ps` took longer than the sampling interval, the reading was
+  timed from a stale tick, and one busy core could read as 2.4. Readings are now
+  timed from when the process table comes back.
+
+- **`revision-probe.sh` says BEHIND when pogod is merely behind (mg-f85c0).** A
+  pogod a few commits old and one built from a different history both read
+  `DIVERGED`. The first now reads `BEHIND`, with the commit count. `DIVERGED` is
+  left for another history, or says `ancestry unknown` when a commit is missing
+  from the checkout. Exit codes and the stale `ALERT` are unchanged.
+
+- **Work merged into a release branch is no longer reported as stranded
+  (mg-faa29).** pogod's `[stranded-push]` mail, its restart sweep and
+  stall-watch's `stranded_push` notice compared every polecat's branch with the
+  repo's default branch. A polecat dispatched with `--branch release/vX` was
+  therefore reported after its work had merged, with a ready-to-paste submit
+  command aimed at the default branch. These checks now compare against the
+  branch the polecat was dispatched to, and the suggested command carries
+  `--target=<branch>`.
 
 ## [0.13.0] - 2026-11-12
 
@@ -32093,7 +32219,8 @@ Early patch release.
 Initial tagged release of Pogo: multi-repo discovery, indexing, and
 cross-project zoekt search (`lsp`, `pose`, `pogo`, `pogod`).
 
-[Unreleased]: https://github.com/drellem2/pogo/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/drellem2/pogo/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/drellem2/pogo/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/drellem2/pogo/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/drellem2/pogo/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/drellem2/pogo/compare/v0.10.0...v0.11.0
