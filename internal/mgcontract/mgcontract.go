@@ -99,6 +99,7 @@ const (
 	MailSendRefusesAnUnknownRecipient       = "mail/send-refuses-an-unknown-recipient"
 	MailSendCreateRegistersANewMailbox      = "mail/send-create-registers-a-new-mailbox"
 	MailListJSONReportsUnreadCounts         = "mail/list-json-reports-unread-counts"
+	MailListBoxJSONSplitsItsStreams         = "mail/list-box-json-splits-its-streams"
 	NewRecordsTheCreatorInFrontmatter       = "new/records-the-creator-in-frontmatter"
 	DoneResultSidecarRecordsTheBranch       = "done/result-sidecar-records-the-branch"
 	DoneResultSidecarPreservesTheVerdict    = "done/result-sidecar-preserves-the-verdict"
@@ -637,6 +638,60 @@ var clauses = []Clause{
 				return nil
 			}
 			return fmt.Errorf("`mg mail list --json` never mentioned the mailbox just written to:\n%s", out)
+		},
+	},
+	{
+		Name: MailListBoxJSONSplitsItsStreams,
+		Why:  "the mailbox probe reads messages from stdout and the `exists` summary from stderr; when it looked for the summary on stdout every box read as missing and every alert route fell back to its default recipient (mg-54f99)",
+		Dependents: []string{
+			"internal/alerts (MGBoxExists)",
+			"internal/agent (mailboxExists)",
+		},
+		probe: func(s *store) error {
+			// s.run merges the streams, which is exactly what hides this.
+			list := func(box string) (stdout, stderr string, err error) {
+				cmd := exec.Command("mg", "--root", s.root, "mail", "list", box, "--json")
+				cmd.Env = append(os.Environ(), "MG_ROOT="+s.root)
+				var o, e strings.Builder
+				cmd.Stdout, cmd.Stderr = &o, &e
+				if err := cmd.Run(); err != nil {
+					return "", "", fmt.Errorf("`mg mail list %s --json`: %w\n%s", box, err, e.String())
+				}
+				return strings.TrimSpace(o.String()), e.String(), nil
+			}
+			stdout, stderr, err := list("nobodyhere")
+			if err != nil {
+				return err
+			}
+			if stdout != "" || !strings.Contains(stderr, `"exists":false`) {
+				return fmt.Errorf("an unknown box printed stdout %q, stderr %q; want empty stdout and exists:false on stderr", stdout, stderr)
+			}
+			if out, code, err := s.run("mail", "register", "emptybox"); err != nil {
+				return err
+			} else if code != 0 {
+				return fmt.Errorf("`mg mail register` exited %d:\n%s", code, out)
+			}
+			if stdout, stderr, err = list("emptybox"); err != nil {
+				return err
+			}
+			if stdout != "" || !strings.Contains(stderr, `"exists":true`) {
+				return fmt.Errorf("an empty registered box printed stdout %q, stderr %q; want empty stdout and exists:true on stderr", stdout, stderr)
+			}
+			if out, code, err := s.run("mail", "send", "emptybox", "--from=contract-probe", "--subject=probe", "--body=probe"); err != nil {
+				return err
+			} else if code != 0 {
+				return fmt.Errorf("`mg mail send` exited %d:\n%s", code, out)
+			}
+			if stdout, _, err = list("emptybox"); err != nil {
+				return err
+			}
+			var msg struct {
+				ID string `json:"id"`
+			}
+			if jerr := json.Unmarshal([]byte(stdout), &msg); jerr != nil || msg.ID == "" {
+				return fmt.Errorf("a box holding one unread message did not print one message object with an `id` on stdout: %v\n%s", jerr, stdout)
+			}
+			return nil
 		},
 	},
 	// ---- the four clauses `pogo check-verdicts` rests on (mg-f5dd) ----

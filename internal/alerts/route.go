@@ -1,6 +1,7 @@
 package alerts
 
 import (
+	"bytes"
 	"encoding/json"
 	"log"
 	"strings"
@@ -134,18 +135,46 @@ func usable(box string) string {
 // every failure, including mg being absent, and here that is the safe
 // direction: a wrong false sends the mail to the default recipient, a wrong
 // true sends it to a box nobody reads.
+//
+// The answer is split across mg's two streams (mg-54f99). With unread mail,
+// stdout is one message object per line and nothing says "exists": a listed
+// message is the proof. With none, stdout is empty and the
+// {"mailbox":...,"exists":...} summary is on STDERR. Both exit 0, for a box
+// that does not exist too, so the exit status alone answers nothing.
 func MGBoxExists(box string) bool {
-	out, err := execCommand("mg", "mail", "list", box, "--json").Output()
-	if err != nil {
+	if box == "" {
+		return false // mg would enumerate every box instead
+	}
+	cmd := execCommand("mg", "mail", "list", box, "--json")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
 		return false
 	}
-	var probe struct {
-		Exists bool `json:"exists"`
+	if len(bytes.TrimSpace(stdout.Bytes())) > 0 {
+		return anyLine(stdout.Bytes(), func(l boxListLine) bool { return l.ID != "" })
 	}
-	if err := json.Unmarshal(out, &probe); err != nil {
-		return false
+	return anyLine(stderr.Bytes(), func(l boxListLine) bool { return l.Mailbox != "" && l.Exists })
+}
+
+// boxListLine is one NDJSON line of `mg mail list <box> --json`: a message
+// (ID) on stdout, or the mailbox summary (Mailbox, Exists) on stderr.
+type boxListLine struct {
+	ID      string `json:"id"`
+	Mailbox string `json:"mailbox"`
+	Exists  bool   `json:"exists"`
+}
+
+// anyLine reports whether any JSON line of out satisfies ok. Lines that are not
+// JSON are skipped: stderr may also carry prose.
+func anyLine(out []byte, ok func(boxListLine) bool) bool {
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		var l boxListLine
+		if json.Unmarshal(line, &l) == nil && ok(l) {
+			return true
+		}
 	}
-	return probe.Exists
+	return false
 }
 
 // sendRouted sends through send to r.To, falling back to r.Fallback when the

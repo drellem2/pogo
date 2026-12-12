@@ -206,17 +206,7 @@ func repoPMCandidate(repo string) string {
 // forever. The coordinator is not gated on this probe, so no failure of it can
 // silence the alert.
 func mailboxExists(name string) bool {
-	out, err := exec.Command("mg", "mail", "list", name, "--json").Output()
-	if err != nil {
-		return false
-	}
-	var probe struct {
-		Exists bool `json:"exists"`
-	}
-	if err := json.Unmarshal(out, &probe); err != nil {
-		return false
-	}
-	return probe.Exists
+	return alerts.MGBoxExists(name)
 }
 
 // sendStrandedAlert fills in what the alert can only learn by asking, then

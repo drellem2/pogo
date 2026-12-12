@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/drellem2/pogo/internal/mgcontract"
 	"github.com/drellem2/pogo/internal/strandedwork"
 )
 
@@ -660,5 +662,22 @@ func TestStrandedAlertWithholdsSubmitForARescueCommit(t *testing.T) {
 	// so the absence above is the rescue cell and not a broken renderer.
 	if _, body := strandedAlertWith(absent).Message(); !strings.Contains(body, "refinery submit") {
 		t.Errorf("control failed: the ordinary absent alert printed no submit either:\n%s", body)
+	}
+}
+
+// TestStrandedRecipientsIncludeARealPMBox runs the REAL mg: the probe read
+// `exists` from stdout, where mg never prints it, so no PM was ever told
+// (mg-54f99).
+func TestStrandedRecipientsIncludeARealPMBox(t *testing.T) {
+	mgcontract.Require(t, mgcontract.MailListBoxJSONSplitsItsStreams)
+	t.Setenv("MG_ROOT", t.TempDir())
+	if got := strandedRecipients("/x/probed"); len(got) != 1 {
+		t.Fatalf("no pm-probed box exists, recipients = %v, want the coordinator alone", got)
+	}
+	if out, err := exec.Command("mg", "mail", "register", "pm-probed").CombinedOutput(); err != nil {
+		t.Fatalf("mg mail register: %v\n%s", err, out)
+	}
+	if got := strandedRecipients("/x/probed"); len(got) != 2 || got[1] != "pm-probed" {
+		t.Errorf("recipients = %v, want the coordinator and pm-probed", got)
 	}
 }
