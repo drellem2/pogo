@@ -20,8 +20,10 @@ set -e
 #
 # WHAT IT MEASURES:
 #   Population   every distinct mg-id named in the subject of a feat:/fix:
-#                commit in the range. Named explicitly in the output — a bare
-#                percentage with no population is not a reportable number.
+#                commit in the range. A combined type counts when feat or fix is
+#                one of its parts (`fix,test(x):`). Named explicitly in the
+#                output — a bare percentage with no population is not a
+#                reportable number.
 #   Described    an id is described if ANY of:
 #                  fragment   changelog.d/<id>.<category>.md exists on disk
 #                  unreleased the id appears in CHANGELOG.md's [Unreleased]
@@ -45,7 +47,8 @@ set -e
 # USAGE:
 #   scripts/changelog-coverage.sh [--range <rev-range>] [--json] [--quiet]
 #
-#   --range   default: <most recent tag>..HEAD
+#   --range   default: <newest vX.Y.Z release tag>..HEAD, whether or not that
+#             tag is an ancestor of HEAD
 #   --json    machine-readable summary (population/described/undescribed + ids)
 #   --quiet   suppress the per-id listing; totals only
 #
@@ -83,12 +86,36 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# newest_release_tag — the highest vX.Y.Z tag, which need NOT be an ancestor of
+# HEAD. When main moves during a soak, the back-port replays the bump under a new
+# sha and the release tag stays off main (docs/release-process.md step 5).
+# `git describe` sees ancestors only, so it named the release BEFORE that one and
+# the check re-reported ids that had already shipped (mg-006ca). `<tag>..HEAD` is
+# right either way: it drops everything reachable from the tag.
+#
+# A tag that strictly contains HEAD is skipped. It is a later release than the
+# tree being checked, so its range would be empty and the check would pass
+# having looked at nothing.
+newest_release_tag() {
+    local tag head
+    head="$(git -C "$REPO" rev-parse --verify -q HEAD)" || return 0
+    while IFS= read -r tag; do
+        [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+        if [ "$(git -C "$REPO" rev-parse "refs/tags/${tag}^{commit}")" != "$head" ] \
+           && git -C "$REPO" merge-base --is-ancestor "$head" "refs/tags/$tag"; then
+            continue
+        fi
+        printf '%s\n' "$tag"
+        return 0
+    done < <(git -C "$REPO" tag --list 'v*' --sort=-v:refname)
+}
+
 if [ -z "$RANGE" ]; then
-    last_tag="$(git -C "$REPO" describe --tags --abbrev=0 2>/dev/null || true)"
+    last_tag="$(newest_release_tag)"
     if [ -n "$last_tag" ]; then
         RANGE="${last_tag}..HEAD"
     else
-        RANGE="HEAD"   # no tags yet: the whole history is the release
+        RANGE="HEAD"   # no release tags yet: the whole history is the release
     fi
 fi
 
@@ -105,8 +132,11 @@ fi
 # longer hex run from being read as its prefix, and the lookups below are
 # word-bounded for the same reason — `mg-2f62` is not described by `mg-2f62a`
 # (mg-2f62).
-IDS="$(git -C "$REPO" log --format='%s' "$RANGE" \
-        | grep -E '^(feat|fix)(\([^)]*\))?!?:' \
+# The type may be a comma-separated list with feat or fix anywhere in it:
+# `fix,test(refinery): ...` is a fix, and `test(x): ...` is not (mg-006ca).
+SUBJECTS="$(git -C "$REPO" log --format='%s' "$RANGE" \
+        | grep -E '^([a-z]+, *)*(feat|fix)(, *[a-z]+)*(\([^)]*\))?!?:' || true)"
+IDS="$(printf '%s\n' "$SUBJECTS" \
         | grep -oE 'mg-[0-9a-f]{4,5}\b' \
         | LC_ALL=C sort -u || true)"
 
@@ -172,7 +202,7 @@ else
         echo ""
         echo -e "${RED}These ids are in the range and nothing describes them:${NC}"
         for id in $UNDESCRIBED; do
-            subj="$(git -C "$REPO" log --format='%s' "$RANGE" | grep -m1 -E -- "${id}\b" || true)"
+            subj="$(printf '%s\n' "$SUBJECTS" | grep -m1 -E -- "${id}\b" || true)"
             printf '  %s  %s\n' "$id" "$subj"
         done
         echo ""

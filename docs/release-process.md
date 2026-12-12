@@ -92,8 +92,10 @@ EOF
   is safe on every daemon.
 - **`--post-merge-tag` is not in the template.** Put it in the body, as above.
 - Run `bump-version.sh` on the release branch. It computes the changelog
-  coverage range from the most recent tag reachable from `HEAD` to the
-  candidate, which is the right range.
+  coverage range from the newest `vX.Y.Z` tag to the candidate, which is the
+  right range even when that tag is not an ancestor of the candidate (step 5).
+  Run `git fetch origin --tags` first: the range can only start at a tag this
+  clone has.
 
 ### 3. What the refinery does
 
@@ -205,11 +207,10 @@ If it did not, the back-port fast-forwards main onto the tagged commit and the
 tag **is** an ancestor (v0.12.0, back-port `mr-db0bfbatjv1iepi8hkcg`). So the
 tag is not guaranteed to be an ancestor of main, and the dangle check tests
 `origin/release/vX.Y.Z` rather than main (mg-352a1). In the replayed case,
-`git describe` on main keeps naming the previous tag
-reachable from main, and the next cut's default coverage range starts there.
-`changelog-coverage.sh` counts the ids already shipped in vX.Y.Z as
-`released`, because the back-port put that section into `CHANGELOG.md`. The
-check therefore still passes.
+`git describe` on main keeps naming the previous tag reachable from main.
+`changelog-coverage.sh` does not use `git describe`: the next cut's default
+range starts at the newest `vX.Y.Z` tag, ancestor or not, so ids that shipped
+in vX.Y.Z are not checked again (mg-006ca).
 
 This step is mechanics that the policy did not spell out. `mg-d734` added it
 because the cut is not complete without it.

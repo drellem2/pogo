@@ -15,10 +15,13 @@
 #   5. An id described in an earlier release section counts as described, so a
 #      range spanning a release does not report false gaps.
 #   6. --json emits the population, the buckets, and the undescribed ids.
-#   7. bump-version.sh REFUSES to cut when ids are undescribed, and proceeds
+#   7. The default range starts at the newest vX.Y.Z tag even when that tag is
+#      not an ancestor of HEAD, and a combined type such as `fix,test(x):` is in
+#      the population (mg-006ca).
+#   8. bump-version.sh REFUSES to cut when ids are undescribed, and proceeds
 #      only with --ack-changelog-gaps.
 #
-# Cases 1-6 run the real changelog-coverage.sh against synthetic git repos in
+# Cases 1-7 run the real changelog-coverage.sh against synthetic git repos in
 # temp dirs via CHANGELOG_COVERAGE_REPO / _FILE / _DIR, so the repo's own
 # CHANGELOG.md and changelog.d/ are never read or written.
 set -e
@@ -341,6 +344,126 @@ if [ "$status" -eq 1 ] && echo "$out" | grep -qE '^  mg-cccc '; then
 else
     fail "mg-cccc was treated as described by mg-ccccc (exit $status); output was:"
     echo "$out" | sed 's/^/      /' >&2
+fi
+rm -rf "$T"
+
+# --- Test 8c: combined types with feat/fix in them are in the population ----
+echo ""
+echo "Test 8c: fix,test(x): is counted; test(x): and test,docs(x): are not (mg-006ca)"
+T="$(mktemp -d)"
+make_repo "$T"
+commit_subject "$T" "fix,test(x): combined, fix first (mg-a001)"
+commit_subject "$T" "test,feat: combined, feat last, no scope (mg-a002)"
+commit_subject "$T" "test(x): plain test (mg-a003)"
+commit_subject "$T" "test,docs(x): combined without feat or fix (mg-a004)"
+commit_subject "$T" "prefix,test(x): a type that only ends in fix (mg-a005)"
+set +e
+js="$(run_coverage "$T" --json 2>&1)"
+status=$?
+set -e
+if [ "$status" -eq 1 ] && echo "$js" | grep -q '"undescribed_ids": \["mg-a001", "mg-a002"\]'; then
+    pass "exactly the two ids whose type includes feat or fix are undescribed"
+else
+    fail "expected exit 1 with mg-a001 and mg-a002 only, got exit $status; output was:"
+    echo "$js" | sed 's/^/      /' >&2
+fi
+rm -rf "$T"
+
+# --- Test 8d: the default range starts at the newest release ---------------
+# History of a release cut while main moved during the soak
+# (docs/release-process.md step 5). The bump lands on a release branch at the
+# candidate and is tagged there; main gets the same bump REPLAYED under a new
+# sha, so v0.6.0 is not an ancestor of main and `git describe` names v0.5.0.
+# Args: <dir> <moved|still>. `still` is the control: main did not move, the
+# back-port fast-forwards, and the tag IS an ancestor.
+make_release_history() {
+    local d=$1 mode=$2
+    make_repo "$d"
+    git -C "$d" branch -M main
+    git -C "$d" tag -a v0.5.0 -m v0.5.0
+    commit_subject "$d" "fix(old): shipped undescribed in 0.6.0 (mg-b001)"
+    git -C "$d" checkout -q -b release/v0.6.0
+    echo 0.6.0 > "$d/version.txt"
+    git -C "$d" add -A
+    git -C "$d" commit -qm "chore: bump version to 0.6.0"
+    git -C "$d" tag -a v0.6.0 -m v0.6.0
+    git -C "$d" checkout -q main
+    if [ "$mode" = moved ]; then
+        commit_subject "$d" "docs: main moves during the soak"
+        git -C "$d" cherry-pick v0.6.0 >/dev/null
+    else
+        git -C "$d" merge -q --ff-only v0.6.0
+    fi
+    commit_subject "$d" "feat(new): landed after 0.6.0 (mg-b002)"
+}
+
+for mode in moved still; do
+    echo ""
+    echo "Test 8d ($mode): default range starts at v0.6.0 (mg-006ca)"
+    T="$(mktemp -d)"
+    make_release_history "$T" "$mode"
+    # Prove the fixture has the shape it claims before trusting the result.
+    if git -C "$T" merge-base --is-ancestor v0.6.0 HEAD; then anc=still; else anc=moved; fi
+    if [ "$anc" = "$mode" ]; then
+        pass "fixture: v0.6.0 ancestry is as intended"
+    else
+        fail "fixture: v0.6.0 ancestry is '$anc', wanted '$mode'"
+    fi
+    set +e
+    js="$(run_coverage "$T" --json 2>&1)"
+    status=$?
+    set -e
+    if echo "$js" | grep -q '"range": "v0.6.0..HEAD"'; then
+        pass "range is v0.6.0..HEAD"
+    else
+        fail "wrong default range; output was:"
+        echo "$js" | sed 's/^/      /' >&2
+    fi
+    if [ "$status" -eq 1 ] && echo "$js" | grep -q '"undescribed_ids": \["mg-b002"\]'; then
+        pass "reports the new gap (mg-b002), not the one 0.6.0 shipped (mg-b001)"
+    else
+        fail "expected exit 1 naming mg-b002 only, got exit $status; output was:"
+        echo "$js" | sed 's/^/      /' >&2
+    fi
+    rm -rf "$T"
+done
+
+# A numeric sort, and only vX.Y.Z tags: v0.10.0 is newer than v0.9.0, and
+# neither a prerelease nor an unrelated tag is a release.
+echo ""
+echo "Test 8e: newest release is by version number; a later release is not a base"
+T="$(mktemp -d)"
+make_repo "$T"
+git -C "$T" tag v0.9.0
+commit_subject "$T" "docs: ten"
+git -C "$T" tag v0.10.0
+commit_subject "$T" "fix(x): after 0.10.0 (mg-c001)"
+git -C "$T" tag v0.11.0-rc1
+git -C "$T" tag vendor-sync
+set +e
+js="$(run_coverage "$T" --json 2>&1)"
+set -e
+if echo "$js" | grep -q '"range": "v0.10.0..HEAD"'; then
+    pass "picks v0.10.0 over v0.9.0, v0.11.0-rc1 and vendor-sync"
+else
+    fail "wrong default range; output was:"
+    echo "$js" | sed 's/^/      /' >&2
+fi
+# Check out a tree older than the newest release: v0.11.0 contains HEAD, so
+# v0.11.0..HEAD is empty and would pass without looking at anything.
+git -C "$T" checkout -q --detach
+commit_subject "$T" "chore: bump version to 0.11.0"
+git -C "$T" tag v0.11.0
+git -C "$T" checkout -q HEAD^
+set +e
+js="$(run_coverage "$T" --json 2>&1)"
+status=$?
+set -e
+if [ "$status" -eq 1 ] && echo "$js" | grep -q '"range": "v0.10.0..HEAD"'; then
+    pass "a release that already contains HEAD is not used as the base"
+else
+    fail "expected v0.10.0..HEAD and exit 1, got exit $status; output was:"
+    echo "$js" | sed 's/^/      /' >&2
 fi
 rm -rf "$T"
 

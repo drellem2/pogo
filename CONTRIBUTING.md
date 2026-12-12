@@ -759,12 +759,12 @@ proceeded and shipped a changelog describing part of the release, silently.
 `scripts/changelog-coverage.sh` checks the rule instead:
 
 ```bash
-./scripts/changelog-coverage.sh                      # since the most recent tag
+./scripts/changelog-coverage.sh                      # since the newest vX.Y.Z tag
 ./scripts/changelog-coverage.sh --range v0.5.0..HEAD --json
 ```
 
 It names its population — distinct mg-ids in `feat:`/`fix:` commit subjects in
-the range — and reports, in separate buckets, how many are described by a
+the range, including combined types such as `fix,test(x):` — and reports, in separate buckets, how many are described by a
 fragment, by a hand-written `[Unreleased]` entry, or not at all. It exits
 non-zero when anything is undescribed, and `bump-version.sh` runs it before
 assembling: an undescribed id **refuses the cut** unless you pass
