@@ -188,6 +188,18 @@ func TestNeverTerminatedNeedsTheEndMarkerToBeJudged(t *testing.T) {
 	if rep.HangArmed {
 		t.Errorf("HangArmed = true on a log with no `pogo-deploy: end` line — nothing here establishes that this runner writes one")
 	}
+	// The 08-05 and 08-06 runs both finished in time, so they close the 07-31
+	// run (mg-4d6b1): it is history, not a hole in the current record.
+	if rep.HangUnjudged != 0 {
+		t.Errorf("HangUnjudged = %d, want 0 — the unjudgeable 07-31 run is older than a clean run, which closes it", rep.HangUnjudged)
+	}
+	// With nothing clean after it, the same run is still counted and named, not
+	// folded into either verdict.
+	alone := old[:strings.Index(old, "[2026-08-05")]
+	rep = CheckNoFire(logPath, alone, true, atBST(t, "2026-07-31T12:00"), prodSchedule)
+	if rep.HungTotal != 0 {
+		t.Errorf("an unjudgeable run was reported hung: %+v", rep.Hung)
+	}
 	if rep.HangUnjudged != 1 {
 		t.Errorf("HangUnjudged = %d, want 1 — the unjudgeable run must be counted and named, not folded into either verdict", rep.HangUnjudged)
 	}

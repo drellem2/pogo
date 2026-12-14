@@ -521,9 +521,13 @@ func printNoFireWitness(r staleness.NoFireReport) {
 		if r.DryRuns > 0 {
 			fmt.Printf(" (+%d dry run(s), which do not count)", r.DryRuns)
 		}
-		fmt.Println("; every night this log covers had a start line.")
+		if r.ClosedBy != "" {
+			fmt.Println("; every night since the newest clean run had a start line.")
+		} else {
+			fmt.Println("; every night this log covers had a start line.")
+		}
 		if r.HungTotal == 0 && r.HangArmed {
-			fmt.Println("      and every run in it wrote a terminal line, so none of them hung.")
+			fmt.Println("      and no run judged here hung.")
 		}
 	default:
 		fmt.Printf("  DID NOT RUN: %d night(s) due through %s have no `pogo-deploy: start` line at all.\n",
@@ -545,6 +549,10 @@ func printNoFireWitness(r staleness.NoFireReport) {
 			fmt.Printf(" (oldest night judged: %s)", r.EarliestJudged)
 		}
 		fmt.Println()
+	}
+	if r.ClosedBy != "" {
+		fmt.Printf("  closed:       through %s — the newest run that started and finished in time began %s,\n", r.ClosedNight, r.ClosedBy)
+		fmt.Println("                and closes every older missed night and hang (mg-4d6b1).")
 	}
 	if r.HorizonLimited {
 		fmt.Println("  Nights before that are NOT judged either way — this log does not cover them, and a")

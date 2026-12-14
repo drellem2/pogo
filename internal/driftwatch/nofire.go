@@ -288,6 +288,9 @@ func (w *Watcher) sampleNoFire(now time.Time) {
 	if rep.Unparsed > 0 {
 		details["unparsed_start_lines"] = rep.Unparsed
 	}
+	if rep.ClosedBy != "" {
+		details["closed_by"] = rep.ClosedBy
+	}
 
 	if mail {
 		subject := noFireSubject(rep)
@@ -422,6 +425,10 @@ func noFireBody(r staleness.NoFireReport, notice, maxNotices int, sched stalenes
 			fmt.Fprintf(&b, " (oldest night judged: %s)", r.EarliestJudged)
 		}
 		b.WriteString("\n")
+	}
+	if r.ClosedBy != "" {
+		fmt.Fprintf(&b, "  closed through    %s — the newest run that started and finished in time began %s;\n"+
+			"                    it closes every finding older than it, so nothing on or before that night is reported\n", r.ClosedNight, r.ClosedBy)
 	}
 	if r.HorizonLimited {
 		b.WriteString("  NOTE              nights before that are NOT judged either way — this log does not cover\n" +

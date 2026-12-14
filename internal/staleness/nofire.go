@@ -234,8 +234,9 @@ type NoFireReport struct {
 	// Truncated records that Missed is shorter than MissedTotal.
 	Truncated bool `json:"truncated,omitempty"`
 	// EarliestJudged is the oldest due night this log could speak for — the
-	// oldest night whose first scheduled fire the log was already open for. ""
-	// means the log dated nothing at all.
+	// oldest night whose first scheduled fire the log was already open for, and
+	// that falls after ClosedNight. "" means no night was judged: the log dated
+	// nothing at all, or every due night is closed by a clean run.
 	EarliestJudged string `json:"earliest_judged,omitempty"`
 	// Hung is the enumeration of runs that STARTED and did not finish inside
 	// HungAfter, newest first. A hung run is not a missed night — it has a start
@@ -272,6 +273,24 @@ type NoFireReport struct {
 	// rotation can never manufacture an outage, and excluded from Clean, so it
 	// can never manufacture an all-clear either.
 	HorizonLimited bool `json:"horizon_limited,omitempty"`
+	// ClosedBy is the start of the newest run that STARTED AND FINISHED inside
+	// the hang threshold, local RFC3339, or "" when the log holds none (mg-4d6b1,
+	// drellem2/pogo#313). Every finding older than it is closed: a missed night
+	// on or before its night is not judged, and a run that started before it is
+	// not judged for hanging. A clean run after an outage is the evidence that
+	// the outage ENDED, and an alarm that keeps reporting an ended outage cannot
+	// clear — its reader learns to ignore it, and a genuinely new hang then
+	// arrives under a subject they have already filtered.
+	//
+	// It needs no stored state: it is read from the log on every sample, so a
+	// pogod restart (which the nightly performs) cannot reopen what it closed.
+	// It closes nothing that is still going on — an ongoing hang IS the newest
+	// run, and a silent night after the last clean run is after it by
+	// definition.
+	ClosedBy string `json:"closed_by,omitempty"`
+	// ClosedNight is ClosedBy's local calendar date: the newest night whose
+	// findings that run closed.
+	ClosedNight string `json:"closed_night,omitempty"`
 }
 
 // HungRun is one run that started and did not finish in time.
@@ -426,7 +445,13 @@ func CheckNoFireWithin(logPath, logText string, found bool, now time.Time, sched
 		fired[f.At.In(loc).Format(stampDateLayout)] = true
 	}
 
-	checkHangs(&rep, stamped, now, hungAfter)
+	closed := checkHangs(&rep, stamped, now, hungAfter)
+	closedNight := ""
+	if !closed.IsZero() {
+		closedNight = closed.In(loc).Format(stampDateLayout)
+		rep.ClosedBy = closed.In(loc).Format(time.RFC3339)
+		rep.ClosedNight = closedNight
+	}
 
 	if horizon.IsZero() {
 		// A log with no readable timestamp anywhere cannot date anything, so no
@@ -449,6 +474,14 @@ func CheckNoFireWithin(logPath, logText string, found bool, now time.Time, sched
 	// then anyway.
 	for day, i := due, 0; ; day, i = day.AddDate(0, 0, -1), i+1 {
 		night := day.Format(stampDateLayout)
+		// The walk also ends at the newest clean run (mg-4d6b1): its night and
+		// every night before it are closed. This is NOT a horizon limit — those
+		// nights are not unknowable, they are answered — so HorizonLimited is
+		// left alone. Night names are zero-padded ISO dates, so string order is
+		// date order.
+		if closedNight != "" && night <= closedNight {
+			break
+		}
 		// A night is judged when the log was already open at its FIRST scheduled
 		// fire — or when the log holds a fire for it, which proves the night was
 		// covered no matter where the horizon falls. The second clause matters
@@ -509,7 +542,16 @@ func isTerminal(text string) bool {
 // a run that never terminated: whatever it was doing, it was not doing it past
 // the point another fire began, so the next start is a bound on its length
 // rather than a guess at it.
-func checkHangs(rep *NoFireReport, lines []stampedLine, now time.Time, hungAfter time.Duration) {
+//
+// It returns the start of the newest CLEAN run — a real run whose first terminal
+// line came inside hungAfter — or the zero time when there is none, and judges
+// only the runs that started after it (mg-4d6b1). A run older than a clean one
+// is history: whatever it did, the job has since started and finished, and
+// re-reporting it on every sample is an alarm that cannot clear. A run's exit
+// code does not enter into it: this witness answers "does the job fire and
+// finish", a failed rc is the deploy RED's finding, and requiring rc=0 would
+// keep a week-old hang alive through a run of fast, already-alerted failures.
+func checkHangs(rep *NoFireReport, lines []stampedLine, now time.Time, hungAfter time.Duration) time.Time {
 	loc := now.Location()
 
 	// The NEVER-TERMINATED arm's horizon: the first `pogo-deploy: end` line
@@ -535,6 +577,17 @@ func checkHangs(rep *NoFireReport, lines []stampedLine, now time.Time, hungAfter
 			}
 		}
 	}
+
+	// Judged runs are collected first and filtered against the newest clean run
+	// afterwards, because which run is the newest clean one is only known once
+	// every run has been read.
+	type judged struct {
+		start time.Time
+		run   HungRun
+	}
+	var hung []judged
+	var unjudged []time.Time
+	var closed time.Time
 
 	for n, si := range starts {
 		f, ok := ParseFire(lines[si].text)
@@ -570,12 +623,15 @@ func checkHangs(rep *NoFireReport, lines []stampedLine, now time.Time, hungAfter
 			// Not judgeable by either arm: it wrote no terminal line, and this
 			// log does not establish that its runner ever would have. Counted
 			// and reported, never folded into the clear.
-			rep.HangUnjudged++
+			unjudged = append(unjudged, start)
 			continue
 		default:
 			elapsed = bound.Sub(start)
 		}
 		if elapsed < hungAfter {
+			if terminated {
+				closed = start // starts are in log order, so the last one wins
+			}
 			continue
 		}
 
@@ -608,8 +664,19 @@ func checkHangs(rep *NoFireReport, lines []stampedLine, now time.Time, hungAfter
 		if terminated {
 			run.End = lines[term].at.In(loc).Format(time.RFC3339)
 		}
-		rep.HungTotal++
-		rep.Hung = append(rep.Hung, run)
+		hung = append(hung, judged{start: start, run: run})
+	}
+
+	for _, u := range unjudged {
+		if u.After(closed) {
+			rep.HangUnjudged++
+		}
+	}
+	for _, h := range hung {
+		if h.start.After(closed) {
+			rep.HungTotal++
+			rep.Hung = append(rep.Hung, h.run)
+		}
 	}
 
 	// Newest first, matching Missed, so the subject and the enumeration lead
@@ -621,6 +688,7 @@ func checkHangs(rep *NoFireReport, lines []stampedLine, now time.Time, hungAfter
 		rep.Hung = rep.Hung[:maxEnumeratedNights]
 		rep.HungTruncated = true
 	}
+	return closed
 }
 
 // HumanDuration renders a span the way the notices and the CLI want it: hours
