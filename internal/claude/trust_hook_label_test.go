@@ -207,6 +207,94 @@ func TestYesFirstDialogHighlightingNoIsMovedUp(t *testing.T) {
 	}
 }
 
+// repoGrantText and homeGrantText are the two bodies Claude Code 2.1.348 draws
+// over the SAME accept row, labelYesRepo: in a linked worktree of an ordinary
+// repository, and in one whose repository is the home folder. Both live, mg-acd33.
+const (
+	repoGrantText = "Saying yes trusts that whole repository, including anything added there later, and its settings can run commands."
+	homeGrantText = "This repository holds your home folder. Saying yes trusts every folder in it, including anything added later, but not other repositories. This repository\u2019s settings can run commands."
+)
+
+// withBody adds a line of body text to a twoRowDialogScript, above its rows.
+func withBody(text, script string) string {
+	return strings.Replace(script, dialogLine+"\\r\\n", dialogLine+"\\r\\n "+text+"\\r\\n", 1)
+}
+
+// TestHomeFolderGrantGetsNoKey: the approved label over a grant of every folder
+// under home. The label cannot tell the two apart, so the body must.
+func TestHomeFolderGrantGetsNoKey(t *testing.T) {
+	for name, script := range map[string]string{
+		"home-no-first":  withBody(homeGrantText, twoRowDialogScript(labelNo, labelYesRepo, 2, 1, false)),
+		"home-yes-first": withBody(homeGrantText, twoRowDialogScript(labelYesRepo, labelNo, 1, 1, false)),
+		"no-grant-text":  twoRowDialogScript(labelNo, labelYesRepo, 2, 1, false),
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := spawnScripted(t, name, script)
+			waitForDialogRows(t, a)
+			if o := runWatch(t, a, 2*time.Second); o != trustWatchTrustGate {
+				t.Errorf("outcome = %v, want %v", o, trustWatchTrustGate)
+			}
+			if out := ptyText(a); strings.Contains(out, fixtureGotKey) {
+				t.Errorf("hook sent a key to a grant nobody approved; PTY:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestWorktreeDialogIsAccepted is drellem2/pogo#314 part 2 (mg-acd33): the row
+// Claude Code 2.1.348 draws in a linked worktree, in both orders and with the
+// highlight starting on either row, answered with no key beyond those needed.
+func TestWorktreeDialogIsAccepted(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		row1, row2   string
+		accept, from int
+		keys         int
+	}{
+		{"wt-no-first", labelNo, labelYesRepo, 2, 1, 2}, // as drawn live
+		{"wt-no-first-on-yes", labelNo, labelYesRepo, 2, 2, 1},
+		{"wt-yes-first", labelYesRepo, labelNo, 1, 1, 1},
+		{"wt-yes-first-on-no", labelYesRepo, labelNo, 1, 2, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := spawnScripted(t, tt.name, withBody(repoGrantText, twoRowDialogScript(tt.row1, tt.row2, tt.accept, tt.from, false)))
+			waitForDialogRows(t, a)
+
+			outcome := runWatch(t, a, 15*time.Second)
+
+			out := ptyText(a)
+			if !strings.Contains(out, fixtureAccepted) || strings.Contains(out, fixtureRefused) {
+				t.Fatalf("want accepted and not refused; PTY:\n%s", out)
+			}
+			if n := strings.Count(out, fixtureGotKey); n != tt.keys {
+				t.Errorf("fixture read %d keys, want %d", n, tt.keys)
+			}
+			if outcome != trustWatchConfirmed {
+				t.Errorf("outcome = %v, want %v", outcome, trustWatchConfirmed)
+			}
+		})
+	}
+}
+
+// TestTrustLabelsMatchWhole: each accept label is a separate grant, so a row that
+// merely contains or extends one is not accepted.
+func TestTrustLabelsMatchWhole(t *testing.T) {
+	for _, l := range []string{
+		"Yes, trust every listed worktree",
+		labelYesUnknown,
+		labelYesRepo + " and every listed worktree",
+		"Yes, I trust this folder and its",
+	} {
+		if got, _ := trustRowText(l); classifyTrustLabel(got, true) != trustRowUnknown {
+			t.Errorf("%q was recognised; only exact labels may be", l)
+		}
+	}
+	// Positive control.
+	if got, _ := trustRowText(labelYesRepo); classifyTrustLabel(got, true) != trustRowAccept {
+		t.Errorf("%q was not accepted", labelYesRepo)
+	}
+}
+
 // TestUnrecognisedDialogFailsClosed: a dialog whose rows are neither known
 // label gets NO keystroke, and the spent budget is the trust gate rather than
 // drift: the dialog's marker matched, so no sentinel went stale (mg-6afd8).
@@ -289,6 +377,8 @@ func TestHighlightedTrustRow(t *testing.T) {
 		{"2.1.283 live render: No highlighted, Yes below", liveDialog, trustRowRefuse, "no,exit", 1},
 		{"2.1.283 live render after one Down", liveDialog + liveMoveDown, trustRowAccept, "yes,itrustthisfolder", 0},
 		{"stripped stream alone cannot say this", "❯ No, exit\n  Yes, I trust this folder\n", trustRowRefuse, "no,exit", 1},
+		{"2.1.348 live worktree render: No highlighted, Yes below", liveWorktreeDialog, trustRowRefuse, "no,exit", 1},
+		{"2.1.348 live worktree render after one Down", liveWorktreeDialog + liveMoveDown, trustRowAccept, "yes,itrustthisfolderanditsrepository", 0},
 		{"yes first, highlighted", "❯ Yes, I trust this folder\n  No, exit\n", trustRowAccept, "yes,itrustthisfolder", 0},
 		{"yes first, no highlighted", "  Yes, I trust this folder\n❯ No, exit\n", trustRowRefuse, "no,exit", -1},
 		{"numbered rows of earlier releases", "❯ 1. Yes, proceed\n  2. No, exit\n", trustRowAccept, "yes,proceed", 0},

@@ -21,10 +21,14 @@ import (
 // initial nudge typed the kickoff into the dialog; the Enter confirmed the
 // highlighted "No, exit". These tests drive the REAL spawn path — hook, initial
 // nudge and start-verify renudge together — against a dialog that counts keys.
+//
+// That label is accepted now (mg-acd33), so the fail-closed tests use a made-up
+// one, which extends a known label the way the real reword did.
 
 const (
-	labelYesRepo = "Yes, I trust this folder and its repository"
-	kickoff      = "kickoff-prompt-314"
+	labelYesRepo    = "Yes, I trust this folder and its repository"
+	labelYesUnknown = "Yes, I trust this folder and its moons"
+	kickoff         = "kickoff-prompt-314"
 )
 
 // liveWorktreeDialog is 2.1.348's dialog in a `git worktree add` directory, from
@@ -143,11 +147,11 @@ func assertUntouched(t *testing.T, a *agent.Agent, held chan string, budget time
 func TestNothingIsTypedIntoAnUnrecognisedTrustDialog(t *testing.T) {
 	logs := captureLogs(t)
 	const budget = 2 * time.Second
-	a, held := spawnWithKickoff(t, "withhold", twoRowDialogScript(labelNo, labelYesRepo, 2, 1, false), budget, true)
+	a, held := spawnWithKickoff(t, "withhold", twoRowDialogScript(labelNo, labelYesUnknown, 2, 1, false), budget, true)
 	assertUntouched(t, a, held, budget)
 
 	got := logs.String()
-	if n := strings.Count(got, `unrecognised row "`+labelYesRepo+`"`); n != 1 {
+	if n := strings.Count(got, `unrecognised row "`+labelYesUnknown+`"`); n != 1 {
 		t.Errorf("the partner row was logged %d times, want once; log:\n%s", n, got)
 	}
 	if !strings.Contains(got, TrustDialogRemedy) {
@@ -219,12 +223,13 @@ func TestLatePartnerRowIsToleratedSilently(t *testing.T) {
 
 func TestUnknownTrustPartner(t *testing.T) {
 	for _, tt := range []struct{ name, in, want string }{
-		{"2.1.348 live worktree render", liveWorktreeDialog, labelYesRepo},
+		{"2.1.348 live worktree render", liveWorktreeDialog, ""},
+		{"2.1.348 live worktree render, reworded", strings.Replace(liveWorktreeDialog, "\x1b[37Grepository", "\x1b[37Gmoons", 1), labelYesUnknown},
 		{"known partner", liveDialog, ""},
 		{"partner not drawn yet", "\n❯ No, exit\n", ""},
 		{"partner not drawn yet, body directly above", "one you trust?\n❯ No, exit\n", ""},
-		{"partner above", "  " + labelYesRepo + "\n❯ No, exit\n\n enter to confirm\n", labelYesRepo},
-		{"nothing highlighted", "  No, exit\n  " + labelYesRepo + "\n", ""},
+		{"partner above", "  " + labelYesUnknown + "\n❯ No, exit\n\n enter to confirm\n", labelYesUnknown},
+		{"nothing highlighted", "  No, exit\n  " + labelYesUnknown + "\n", ""},
 	} {
 		if got := unknownTrustPartner([]byte(tt.in)); got != tt.want {
 			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)

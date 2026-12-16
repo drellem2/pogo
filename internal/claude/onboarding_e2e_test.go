@@ -96,6 +96,19 @@ func TestClaudeOnboardingSeedSkipsThemePicker(t *testing.T) {
 // picker or the composer, and returns the HOME and the ANSI-stripped screen.
 func spawnTokenOnly(t *testing.T, bin string, p *agent.Provider, token string) (string, string) {
 	t.Helper()
+	return spawnTokenOnlyIn(t, bin, p, token, func(home string) string {
+		proj := filepath.Join(home, "proj")
+		if err := os.Mkdir(proj, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return proj
+	}, themePickerMarker)
+}
+
+// spawnTokenOnlyIn is spawnTokenOnly in the directory mkDir makes under the
+// sandbox HOME. It waits for the composer or for stopAt.
+func spawnTokenOnlyIn(t *testing.T, bin string, p *agent.Provider, token string, mkDir func(home string) string, stopAt string) (string, string) {
+	t.Helper()
 	sb := testsandbox.Isolate(t)
 	// Strip every Claude/Anthropic variable the host carries, so the host's
 	// own login and session cannot leak in. t.Setenv records the restore.
@@ -117,10 +130,7 @@ func spawnTokenOnly(t *testing.T, bin string, p *agent.Provider, token string) (
 	if _, err := os.Stat(filepath.Join(home, ".claude.json")); err == nil {
 		t.Fatalf("sandbox HOME %s is not fresh: .claude.json exists", home)
 	}
-	proj := filepath.Join(home, "proj")
-	if err := os.Mkdir(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	proj := mkDir(home)
 
 	argv, err := agent.ExpandCommand(p.CommandTemplate,
 		agent.CommandTemplateVars{PromptFile: writePromptFile(t)})
@@ -150,7 +160,7 @@ func spawnTokenOnly(t *testing.T, bin string, p *agent.Provider, token string) (
 	var screen string
 	for time.Now().Before(deadline) {
 		screen = string(agent.StripANSI(a.RecentOutput(256 << 10)))
-		if containsSpaceless(screen, themePickerMarker) || containsSpaceless(screen, composerFooterMarker) {
+		if containsSpaceless(screen, stopAt) || containsSpaceless(screen, composerFooterMarker) {
 			break
 		}
 		select {

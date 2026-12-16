@@ -15,7 +15,7 @@ claude --dangerously-skip-permissions --settings {"skipDangerousModePermissionPr
 
 The agent harness is selected by a first-class `agent.Provider` value (see `docs/design/multi-provider-architecture-survey.md`). Four providers are registered — `claude` (the default), `codex`, `pi`, and `cursor` — each owning its command template, required non-interactive flags, nudge dialect, and lifecycle hooks (`internal/claude`, `internal/codex`, `internal/pi`, `internal/cursor`).
 
-2. The **trust dialog auto-accept** hook (`claude.TrustDialogHook`) monitors the agent's PTY output during startup for the workspace trust dialog and answers it **by label**: it moves the highlight to "Yes, I trust this folder", re-reads the screen, and only then presses Enter; a dialog it does not recognise gets no keystroke (drellem2/pogo#177, mg-f394). This is registered as a `PostSpawnHook` on the agent registry and lives in `internal/claude/`, keeping Claude-specific behavior out of the generic agent package.
+2. The **trust dialog auto-accept** hook (`claude.TrustDialogHook`) monitors the agent's PTY output during startup for the workspace trust dialog and answers it **by label**: it moves the highlight to "Yes, I trust this folder" (in a linked worktree, "Yes, I trust this folder and its repository", which [grants more](#what-the-auto-accept-grants)), re-reads the screen, and only then presses Enter; a dialog it does not recognise gets no keystroke (drellem2/pogo#177, mg-f394). This is registered as a `PostSpawnHook` on the agent registry and lives in `internal/claude/`, keeping Claude-specific behavior out of the generic agent package.
 
 3. The **bypass-permissions warning** is pre-accepted per session by `--settings {"skipDangerousModePermissionPrompt":true}` (`claude.BypassWarningSettings`, drellem2/pogo#173). A profile that has never accepted `--dangerously-skip-permissions` shows "WARNING: Claude Code running in Bypass Permissions mode" with **"No, exit" highlighted**, so an unattended first-run spawn would exit. The flag layers the key onto that one session only: nothing is written to `~/.claude/settings.json`, so your own interactive sessions are unchanged. It is announced rather than silent — `pogo install` prints one line saying pogo's agents run Claude Code in bypass-permissions mode, and `pogo doctor --check` shows the same fact as the `claude permission mode` row. There is no interactive consent step, because install also runs non-interactively. Verified against Claude Code 2.1.283 in a sandbox HOME: without the argument the warning renders; with it the session goes straight to the composer, and the trust dialog is still shown and answerable. The key is Claude-owned and can drift, so that check is kept as an opt-in tripwire (it needs no login and spends no model turn): `POGO_CLAUDE_SETTINGS_E2E=1 go test ./internal/claude/ -run TestClaudeBypassWarningSettingsStillHonoured -v`. Run it after upgrading Claude Code; it fails if the warning renders despite the argument, or if the warning no longer renders without it (its positive control).
 
@@ -23,9 +23,28 @@ The agent harness is selected by a first-class `agent.Provider` value (see `docs
 
 The `--dangerously-skip-permissions` flag does **not** suppress the workspace trust dialog ("Quick safety check: Is this a project you created or one you trust?"). This dialog is a separate security boundary in Claude Code that runs before the permission mode takes effect.
 
+### What the auto-accept grants
+
+pogo accepts these rows and no others. Labels are compared whole, never by prefix or substring.
+
+| Row | Drawn in | What Yes trusts |
+|-----|----------|-----------------|
+| "Yes, I trust this folder" | an ordinary repository or directory | that folder |
+| "Yes, I trust this folder and its repository" | a linked git worktree, since Claude Code 2.1.348 at the latest | **the whole repository the worktree belongs to** |
+| "Yes, proceed" | earlier releases | that folder |
+
+The second row is the wider grant, and polecats run in linked worktrees, so it is the one they meet. The dialog says yes "trusts that whole repository, including anything added there later, and its settings can run commands". So **dispatching the first polecat into a repository trusts that repository in Claude Code**, for your own sessions in it too: its checked-in Claude Code settings, hooks included, can run commands, and so can any that are merged later. Do not dispatch a polecat into a repository you would not trust by hand. Daniel approved this exact wording on 2026-12-16 (drellem2/pogo#314, mg-acd33).
+
+pogo does not accept, and leaves for you to answer:
+
+- **A repository that is your home folder** (dotfiles kept in git at `$HOME`). Claude Code draws the *same* row, "Yes, I trust this folder and its repository", but the text above it says yes "trusts every folder in it". The hook therefore accepts that row only while the "trusts that whole repository" sentence quoted above is on screen, word for word.
+- **Any other row**, such as "Yes, trust every listed worktree".
+
+The live check is opt-in and uses throwaway repositories in a sandbox HOME, with no login and no model turn: `POGO_CLAUDE_TRUST_E2E=1 go test ./internal/claude/ -run TestClaudeTrustDialogIsAnsweredLive -v`. Run it after upgrading Claude Code; it fails if a row is reworded.
+
 ### When pogo does not answer the trust dialog
 
-The hook answers only rows it recognises. Claude Code 2.1.348 labels the accept row "Yes, I trust this folder" in an ordinary repository, which the hook knows, and **"Yes, I trust this folder and its repository"** in a linked git worktree, which it does not (drellem2/pogo#314). Polecats run in linked worktrees, so the first polecat in an untrusted repository meets the second wording.
+The hook answers only the rows above, with the grant described there. Claude Code has reworded the accept row before (drellem2/pogo#314), so a later release may draw one it does not know.
 
 While the dialog is on screen and unanswered, pogo types nothing into it (mg-6afd8). "No, exit" is highlighted, so any Enter ends the session with status 1.
 

@@ -94,10 +94,36 @@ const (
 // earlier releases drew ("❯ 1. Yes, proceed / 2. No, exit"); it is not
 // re-measured here, and it is safe to carry only because an unrecognised label
 // fails closed.
+//
+// Labels are compared whole, never by prefix or substring. Adding one here is a
+// new grant and needs its own approval.
 var (
-	trustAcceptLabels = []string{"yes,itrustthisfolder", "yes,proceed"}
+	trustAcceptLabels = []string{"yes,itrustthisfolder", trustRepoLabel, "yes,proceed"}
 	trustRefuseLabels = []string{"no,exit"}
 )
+
+// trustRepoLabel is the accept row Claude Code 2.1.348 draws in a linked git
+// worktree, which is where every polecat runs. It grants more than the plain
+// label, and HOW MUCH more is only in the dialog's body: "Saying yes trusts that
+// whole repository, including anything added there later, and its settings can
+// run commands". Daniel approved that grant on 2026-12-16 (drellem2/pogo#314,
+// mg-acd33).
+//
+// When the repository is the home folder (dotfiles kept in git at $HOME), the
+// same release draws the SAME label under "This repository holds your home
+// folder. Saying yes trusts every folder in it" — measured live, mg-acd33. That
+// grant was not approved and the label cannot tell the two apart, so the label
+// counts as known only while trustRepoGrant is on screen too.
+const (
+	trustRepoLabel = "yes,itrustthisfolderanditsrepository"
+	trustRepoGrant = "sayingyestruststhatwholerepository,includinganythingaddedtherelater,anditssettingscanruncommands."
+)
+
+// showsRepoGrant reports whether output carries the approved wording of what
+// trustRepoLabel grants.
+func showsRepoGrant(output []byte) bool {
+	return strings.Contains(strings.ToLower(collapse(string(agent.StripANSI(output)))), trustRepoGrant)
+}
 
 // trustHighlight is the glyph Claude Code draws at the start of the highlighted
 // row.
@@ -122,7 +148,12 @@ func trustRowText(line string) (label string, highlighted bool) {
 	return trustRowOrdinal.ReplaceAllString(c, ""), highlighted
 }
 
-func classifyTrustLabel(label string) trustRow {
+// classifyTrustLabel says what a row's collapsed label does. repoGrant is
+// showsRepoGrant for the same output; without it trustRepoLabel is unknown.
+func classifyTrustLabel(label string, repoGrant bool) trustRow {
+	if label == trustRepoLabel && !repoGrant {
+		return trustRowUnknown
+	}
 	for _, l := range trustAcceptLabels {
 		if label == l {
 			return trustRowAccept
@@ -155,9 +186,10 @@ func classifyTrustLabel(label string) trustRow {
 // from rows within maxTrustRowSpan of it.
 func highlightedTrustRow(output []byte) (row trustRow, label string, move int) {
 	lines := screenLines(output)
+	repoGrant := showsRepoGrant(output)
 	accept := -1
 	for i := len(lines) - 1; i >= 0; i-- {
-		if l, _ := trustRowText(lines[i]); classifyTrustLabel(l) == trustRowAccept {
+		if l, _ := trustRowText(lines[i]); classifyTrustLabel(l, repoGrant) == trustRowAccept {
 			accept = i
 			break
 		}
@@ -168,7 +200,7 @@ func highlightedTrustRow(output []byte) (row trustRow, label string, move int) {
 		// than wait politely for a label that will never come.
 		for i := len(lines) - 1; i >= 0; i-- {
 			if l, h := trustRowText(lines[i]); h && l != "" {
-				if r := classifyTrustLabel(l); r == trustRowRefuse {
+				if r := classifyTrustLabel(l, repoGrant); r == trustRowRefuse {
 					// The refusing row alone, its partner not drawn yet.
 					return trustRowNone, l, 0
 				}
@@ -187,7 +219,7 @@ func highlightedTrustRow(output []byte) (row trustRow, label string, move int) {
 			if !h {
 				continue
 			}
-			r := classifyTrustLabel(l)
+			r := classifyTrustLabel(l, repoGrant)
 			if r == trustRowRefuse {
 				return r, l, accept - i
 			}
@@ -202,25 +234,26 @@ func highlightedTrustRow(output []byte) (row trustRow, label string, move int) {
 //
 // highlightedTrustRow reports trustRowNone for that screen, because it cannot
 // tell a partner that is not drawn yet from one it does not recognise. Claude
-// Code 2.1.348 draws the second in a linked worktree — "Yes, I trust this folder
-// and its repository" — and the hook waited out its whole budget in silence
+// Code 2.1.348 reworded the row in linked worktrees, and the hook, which did not
+// know the new label then, waited out its whole budget in silence
 // (drellem2/pogo#314). The caller must see the same text for
 // trustPartnerSettleTicks before believing it: a row can be read half-drawn.
 func unknownTrustPartner(output []byte) string {
 	lines := screenLines(output)
+	repoGrant := showsRepoGrant(output)
 	for i := len(lines) - 1; i >= 0; i-- {
 		l, h := trustRowText(lines[i])
-		if !h || classifyTrustLabel(l) != trustRowRefuse {
+		if !h || classifyTrustLabel(l, repoGrant) != trustRowRefuse {
 			continue
 		}
 		if i+1 < len(lines) && collapse(lines[i+1]) != "" {
-			return unknownTrustRow(lines[i+1])
+			return unknownTrustRow(lines[i+1], repoGrant)
 		}
 		// Nothing directly below. Only when the render has gone on past the
 		// refusing row (the footer) is the row above its partner; until then the
 		// partner may just be late, and the row above is the dialog's body.
 		if i > 0 && collapse(strings.Join(lines[i+1:], "")) != "" {
-			return unknownTrustRow(lines[i-1])
+			return unknownTrustRow(lines[i-1], repoGrant)
 		}
 		return ""
 	}
@@ -228,8 +261,8 @@ func unknownTrustPartner(output []byte) string {
 }
 
 // unknownTrustRow returns line's text if it is neither blank nor a known label.
-func unknownTrustRow(line string) string {
-	if l, _ := trustRowText(line); l != "" && classifyTrustLabel(l) == trustRowUnknown {
+func unknownTrustRow(line string, repoGrant bool) string {
+	if l, _ := trustRowText(line); l != "" && classifyTrustLabel(l, repoGrant) == trustRowUnknown {
 		return strings.TrimSpace(line)
 	}
 	return ""
@@ -661,7 +694,7 @@ func trustDialogWatch(a *agent.Agent, budget, poll time.Duration, now func() tim
 				if p != "" && partnerTicks >= trustPartnerSettleTicks && !failClosedLogged {
 					failClosedLogged = true
 					log.Printf("agent %s: trust dialog highlights refusing row %q beside unrecognised row %q — sending nothing (fail closed); "+
-						"the dialog wording has probably changed. Remedy: %s", a.Name, label, p, TrustDialogRemedy)
+						"the dialog wording has changed, or it asks for a grant pogo does not accept. Remedy: %s", a.Name, label, p, TrustDialogRemedy)
 				}
 			case trustRowRefuse:
 				if moves < maxTrustRowMoves && move != 0 {
