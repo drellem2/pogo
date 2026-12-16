@@ -86,7 +86,8 @@ var (
 
 	// ErrNudgeNotWritten means the message was never written to the PTY at
 	// all: wait-idle's precondition was not met before its deadline (the agent
-	// kept producing output), or the agent exited while pogod waited. Like
+	// kept producing output), the agent exited while pogod waited, or the
+	// harness is parked on a pre-composer gate (precomposergate.go). Like
 	// ErrNudgeUnconfirmed, nobody received it — so both are reported to a
 	// caller as the same "not delivered" outcome (drellem2/pogo#100), and a
 	// resend by another channel cannot deliver it twice.
@@ -301,6 +302,8 @@ func (a *Agent) NudgeWithModeCorrelated(msg string, mode NudgeMode, timeout time
 	if mode == NudgeConfirm {
 		if !a.hasReceiptSignal() {
 			mode = NudgeWaitIdle
+		} else if a.heldAtGate("nudge") {
+			return fmt.Errorf("harness parked on the %q screen; nudge withheld: %w", a.HeldGate(), ErrNudgeNotWritten)
 		} else {
 			return a.deliverConfirmed(msg, timeout, corr)
 		}
@@ -323,7 +326,7 @@ func (a *Agent) NudgeWithModeCorrelated(msg string, mode NudgeMode, timeout time
 			// good). Withhold it, and record no drift sample: the sentinel
 			// did not go stale, a known screen held the composer back.
 			if !seen && a.heldAtGate("initial nudge") {
-				return fmt.Errorf("harness parked on the %q screen; initial nudge withheld", a.PreComposerGate())
+				return fmt.Errorf("harness parked on the %q screen; initial nudge withheld: %w", a.HeldGate(), ErrNudgeNotWritten)
 			}
 			// Deadline hit. Deliver best-effort rather than dropping the
 			// initial nudge — see WaitForReady's contract. Log what we saw so
@@ -390,6 +393,10 @@ func (a *Agent) NudgeWithModeCorrelated(msg string, mode NudgeMode, timeout time
 				a.Name, timeout, sinceWrite, ErrNudgeNotWritten, err)
 		}
 		return fmt.Errorf("wait for idle, %w: %w", ErrNudgeNotWritten, err)
+	}
+	// A dialog is idle by nature, so quiescence is no protection from one.
+	if a.heldAtGate("nudge") {
+		return fmt.Errorf("harness parked on the %q screen; nudge withheld: %w", a.HeldGate(), ErrNudgeNotWritten)
 	}
 
 	if err := a.Nudge(msg); err != nil {

@@ -23,6 +23,18 @@ The agent harness is selected by a first-class `agent.Provider` value (see `docs
 
 The `--dangerously-skip-permissions` flag does **not** suppress the workspace trust dialog ("Quick safety check: Is this a project you created or one you trust?"). This dialog is a separate security boundary in Claude Code that runs before the permission mode takes effect.
 
+### When pogo does not answer the trust dialog
+
+The hook answers only rows it recognises. Claude Code 2.1.348 labels the accept row "Yes, I trust this folder" in an ordinary repository, which the hook knows, and **"Yes, I trust this folder and its repository"** in a linked git worktree, which it does not (drellem2/pogo#314). Polecats run in linked worktrees, so the first polecat in an untrusted repository meets the second wording.
+
+While the dialog is on screen and unanswered, pogo types nothing into it (mg-6afd8). "No, exit" is highlighted, so any Enter ends the session with status 1.
+
+- **Withheld:** the initial nudge's best-effort delivery, the start-verify bare return, and every later wait-idle or confirmed nudge, mail pointers included. The hook marks the agent as held (`agent.HoldAtPreComposerGate`) as soon as it sees the dialog, and the screen is checked again just before typing (`Provider.PreComposerGate`). Only `pogo nudge --immediate` still types.
+- **Logged once:** the unrecognised row's text, after it has been on screen unchanged for two seconds.
+- **Reported:** when the kickoff is withheld, pogod emits `agent_held_at_gate` and mails the coordinator with the remedy. `pogo agent diagnose` reports `held_at_gate`, and `pogo status` and `pogo agent list` mark the agent. If the session exits at the dialog, the early-exit mail names it too.
+
+**Remedy:** run `claude` once by hand in the source repository, choose Yes if you trust it, and quit. Then stop the held agent and re-dispatch. Trusting a repository also covers its linked worktrees (measured on 2.1.348), so this is needed once per repository.
+
 Since Claude Code 2.1.270 the dialog's highlighted default is "No, exit", so the hook must select "Yes" by label rather than press a bare Enter — see mg-f394 in the changelog for the details.
 
 ### First-run login (drellem2/pogo#173)
@@ -122,6 +134,7 @@ The `mg claim` command (`mg` is macguffin, the task-store CLI) is called by the 
 |----------|-------------|------------|
 | Tool permissions prompt blocks startup | Polecat never reaches `mg claim` | `--dangerously-skip-permissions` prevents this |
 | Workspace trust dialog blocks startup | Polecat never reaches `mg claim` | `claude.TrustDialogHook` selects "Yes" by label |
+| Workspace trust dialog has wording pogo does not know | Nothing is typed. The agent stays at the dialog, `pogo agent diagnose` says `held_at_gate`, and the coordinator gets a mail | Trust the source repository once by hand, then re-dispatch (see below) |
 | Bypass-permissions warning blocks startup | Session exits ("No, exit" is the default) | `--settings {"skipDangerousModePermissionPrompt":true}` |
 | Harness has no login | Agent sits at the login screen | Crew auto-start refuses on a positive not-logged-in; `pogo doctor --check` fails the `claude login` row |
 | `mg` binary not on PATH | `mg claim` fails with command-not-found | Polecat should mail mayor; `mg` is installed globally |

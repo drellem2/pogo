@@ -240,8 +240,15 @@ type Agent struct {
 	// preComposerGate names a screen the harness is parked on before its
 	// composer that pogo deliberately does not answer (mg-2037). Set by a
 	// provider hook through HoldAtPreComposerGate; see precomposergate.go.
-	// Holds a string; the zero Value means no gate.
+	// Holds a string; the zero Value and "" mean no gate.
 	preComposerGate atomic.Value
+
+	// answeredGate is the gate the provider hook has answered, if any. Holds a
+	// string. See ReleasePreComposerGate.
+	answeredGate atomic.Value
+
+	// gateReported latches once reportHeldGate has surfaced this process.
+	gateReported atomic.Bool
 
 	// socketPath is the unix domain socket for attach.
 	socketPath string
@@ -485,6 +492,10 @@ type Registry struct {
 	// pogod to retire conditions that assert the agent is not running
 	// (mg-f474).
 	onStart func(a *Agent)
+
+	// onGateHeld is called when a kickoff was withheld because the harness is
+	// parked on a pre-composer gate. See SetOnGateHeld.
+	onGateHeld func(a *Agent, gate string)
 
 	// providers is the pool of known harness descriptors, keyed by id
 	// ("claude", "codex", "pi", "cursor"). pogod registers every provider at startup
@@ -1502,12 +1513,15 @@ func (r *Registry) Spawn(req SpawnRequest) (*Agent, error) {
 			if err := a.NudgeWithMode(req.InitialNudge, NudgeWaitReady, a.nudge.InitialNudgeTimeout); err != nil {
 				log.Printf("agent %s: initial nudge failed: %v", req.Name, err)
 			}
+			r.reportHeldGate(a)
 			// Productize the mayor's manual nudge-1 into a daemon guarantee:
 			// verify the agent actually claimed its work item and, if the kickoff
 			// nudge never took (concurrent-spawn init-stall — mg-feb3), re-deliver
 			// a bare submit terminator. No-op when no start verifier is wired
 			// (bare registry) or the agent carries no work item id.
 			r.verifyStartAndRenudge(a)
+			// Again, for a gate drawn only after the kickoff went out.
+			r.reportHeldGate(a)
 		})
 	}
 
@@ -2114,6 +2128,7 @@ func (r *Registry) respawn(name string, gen uint64, checkGen bool) (*Agent, erro
 			if err := a.NudgeWithMode(a.InitialNudge, NudgeWaitReady, a.nudge.InitialNudgeTimeout); err != nil {
 				log.Printf("agent %s: initial nudge on respawn failed: %v", a.Name, err)
 			}
+			r.reportHeldGate(a)
 		})
 	}
 

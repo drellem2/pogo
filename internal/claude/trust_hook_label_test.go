@@ -208,7 +208,8 @@ func TestYesFirstDialogHighlightingNoIsMovedUp(t *testing.T) {
 }
 
 // TestUnrecognisedDialogFailsClosed: a dialog whose rows are neither known
-// label gets NO keystroke, and the spent budget is drift.
+// label gets NO keystroke, and the spent budget is the trust gate rather than
+// drift: the dialog's marker matched, so no sentinel went stale (mg-6afd8).
 func TestUnrecognisedDialogFailsClosed(t *testing.T) {
 	a := spawnScripted(t, "unknown-label",
 		twoRowDialogScript("Open read-only", "Go back", 1, 1, false))
@@ -220,8 +221,8 @@ func TestUnrecognisedDialogFailsClosed(t *testing.T) {
 		t.Errorf("hook sent a key to a dialog whose rows it could not identify; "+
 			"it must fail closed. PTY:\n%s", ptyText(a))
 	}
-	if outcome != trustWatchDrift {
-		t.Errorf("outcome = %v, want %v", outcome, trustWatchDrift)
+	if outcome != trustWatchTrustGate {
+		t.Errorf("outcome = %v, want %v", outcome, trustWatchTrustGate)
 	}
 }
 

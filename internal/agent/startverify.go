@@ -94,6 +94,14 @@ func (r *Registry) startVerifyDelayOrDefault() time.Duration {
 	return DefaultStartVerifyDelay
 }
 
+// SetStartVerifyTimingForTesting shortens the start-verify window, so a
+// provider package can drive the real spawn path end to end in a test.
+func (r *Registry) SetStartVerifyTimingForTesting(delay time.Duration, maxAttempts int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.startVerifyDelay, r.startVerifyMaxAttempts = delay, maxAttempts
+}
+
 func (r *Registry) startVerifyMaxAttemptsOrDefault() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

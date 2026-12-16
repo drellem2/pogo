@@ -217,7 +217,7 @@ An agent process exited unexpectedly (non-zero exit code, killed by signal other
 
 #### `agent_early_exit`
 
-A **polecat** exited during its cold start: nobody asked it to stop, and it died inside its provider's cold-start budget (the initial nudge's `InitialNudgeTimeout`, 60s by default) ([internal/agent/earlyexit.go](../internal/agent/earlyexit.go), mg-f394). Written **in addition to** `agent_stopped` / `agent_crashed`, which say how the process ended; this one says the worker never got going. (Before mg-1bc90 it was also the only one of the three to carry the work item; all three now do.)
+A **polecat** exited during its cold start: nobody asked it to stop, and it died inside its provider's cold-start budget (the initial nudge's `InitialNudgeTimeout`, 60s by default), or at any age while still stopped at a pre-composer gate such as the workspace trust dialog ([internal/agent/earlyexit.go](../internal/agent/earlyexit.go), mg-f394). Written **in addition to** `agent_stopped` / `agent_crashed`, which say how the process ended; this one says the worker never got going. (Before mg-1bc90 it was also the only one of the three to carry the work item; all three now do.)
 
 It exists because of drellem2/pogo#177. Claude Code's trust dialog was answered "No, exit", the harness exited 1 about three seconds in, and every other record read healthy: the spawn had returned ok, the item was claimed at spawn, and the worktree was reaped on exit like any finished polecat's. The spawn's HTTP result cannot carry this — it is written the moment the process exists — so the death is surfaced here and in a mail from `pogod` to the coordinator.
 
@@ -231,6 +231,7 @@ The exit status is not part of the test: Codex refusing its trust dialog exits 0
   - `seconds_after_spawn` (number, required): how long the process lived
   - `cold_start_window_sec` (number, required): the budget it died inside
   - `composer_seen` (bool, required): whether the harness ever showed a ready composer. `false` means it died before it could take a prompt — the trust-dialog signature; look for a `trust_dialog_refused` beside it
+  - `gate` (string, optional): the pre-composer screen the harness was still stopped at, e.g. `"workspace trust dialog"` (mg-6afd8)
   - `provider` (string, required): harness provider id
   - `last_output` (string, optional): ANSI-stripped tail of the PTY ring, ~512 bytes
 
@@ -2230,6 +2231,21 @@ Claude Code stopped before its composer at "Detected a custom API key" (default 
 
 ```json
 {"schema_version":1,"timestamp":"2026-09-26T13:00:00.000000000Z","event_type":"claude_api_key_prompt","agent":"cat-p2037","work_item_id":"mg-2037","details":{"provider":"claude"}}
+```
+
+#### `agent_held_at_gate`
+
+An agent's harness is stopped at a screen it draws before its composer, pogo will not answer that screen, and the agent's kickoff was therefore withheld ([internal/agent/precomposergate.go](../internal/agent/precomposergate.go), mg-6afd8, drellem2/pogo#314). The process is alive and its item reads claimed, but it has taken no prompt and never will until a human acts. pogod mails the coordinator at the same moment (alert `agent.held_at_gate`). Emitted at most once per process, when the initial nudge's budget ends or after the start-verify window. Additive — no `schema_version` bump.
+
+- **Required envelope:** `schema_version`, `timestamp`, `event_type`, `agent` (`cat-<name>` / `crew-<name>`), `details`
+- **Optional envelope:** `work_item_id`, `repo`
+- **`details` fields:**
+  - `gate` (string, required): `"workspace trust dialog"` or `"Detected a custom API key"`
+  - `provider` (string, required): harness provider id
+  - `last_output` (string, required): ANSI-stripped tail of the PTY ring, ~512 bytes, showing the screen's rows
+
+```json
+{"schema_version":1,"timestamp":"2026-12-16T11:45:49.000000000Z","event_type":"agent_held_at_gate","agent":"cat-823d5","work_item_id":"mg-823d5","details":{"gate":"workspace trust dialog","provider":"claude","last_output":"❯No,exit\r\nYes,Itrustthisfolderanditsrepository"}}
 ```
 
 #### `auto_renudge`

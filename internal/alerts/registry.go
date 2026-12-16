@@ -91,7 +91,8 @@ const (
 
 	AckWatchFinding Name = "ack_watch.finding"
 
-	AgentEarlyExit Name = "agent.early_exit"
+	AgentEarlyExit  Name = "agent.early_exit"
+	AgentHeldAtGate Name = "agent.held_at_gate"
 
 	BlindWatchFinding Name = "blind_watch.finding"
 	BlindWatchCleared Name = "blind_watch.cleared"
@@ -272,6 +273,7 @@ var registry = []Def{
 	{AbsentWatchCleared, ClassAlert, tiered, "absent_watch.notify_to", "an absent-agent episode is over"},
 	{AckWatchFinding, ClassAlert, tiered, "ack_watch.notify_to", "a scheduled message completed with no acknowledgement"},
 	{AgentEarlyExit, ClassAlert, RoleCoordinator, "", "a polecat died during its cold start"},
+	{AgentHeldAtGate, ClassAlert, RoleCoordinator, "", "an agent is stopped at a screen only a human may answer"},
 	{BlindWatchFinding, ClassAlert, RoleCoordinator + " (" + RoleEscalationBox + "'s copy is blind_watch.out_of_band)", "blind_watch.mail", "the wedge detector cannot judge some agents"},
 	{BlindWatchCleared, ClassAlert, RoleCoordinator + " (" + RoleEscalationBox + "'s copy is blind_watch.out_of_band)", "blind_watch.mail", "the wedge detector is judging again"},
 	{BlindWatchOutOfBand, ClassAlert, RoleEscalationBox + ", when the detector or coordinator is involved", "blind_watch.mail, blind_watch.out_of_band", "escalation-box copy of a blind-watch finding or clear"},

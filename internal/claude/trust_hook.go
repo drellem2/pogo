@@ -42,6 +42,31 @@ func matchesTrustDialog(output []byte) bool {
 	return trustDialogMarker.MatchString(collapse(string(agent.StripANSI(output))))
 }
 
+// TrustDialogGateName is the unanswered trust dialog's name as
+// agent.HoldAtPreComposerGate records it.
+const TrustDialogGateName = "workspace trust dialog"
+
+// TrustDialogRemedy is what to do about a trust dialog the hook would not
+// answer. Measured on 2.1.348: trusting a repository once also covers its
+// linked worktrees, so the next polecat worktree shows no dialog (mg-6afd8).
+const TrustDialogRemedy = "run `claude` once by hand in the source repository, choose Yes if you trust it, " +
+	"and quit; then re-dispatch"
+
+// preComposerGate is the provider's PreComposerGate: which screen that a blind
+// Enter would answer is in output, if any. The composer wins over both, for the
+// same echoed-prompt reason as in trustDialogWatch.
+func preComposerGate(output []byte) string {
+	switch {
+	case composerReady(output):
+		return ""
+	case matchesTrustDialog(output):
+		return TrustDialogGateName
+	case matchesAPIKeyPrompt(output):
+		return APIKeyGateName
+	}
+	return ""
+}
+
 // trustRow is what the highlighted row of the dialog would do if Enter were
 // pressed on it.
 type trustRow int
@@ -172,6 +197,48 @@ func highlightedTrustRow(output []byte) (row trustRow, label string, move int) {
 	return trustRowNone, "", 0
 }
 
+// unknownTrustPartner returns the text of the row drawn next to a highlighted
+// refusing row when that text is no label this hook knows, or "".
+//
+// highlightedTrustRow reports trustRowNone for that screen, because it cannot
+// tell a partner that is not drawn yet from one it does not recognise. Claude
+// Code 2.1.348 draws the second in a linked worktree — "Yes, I trust this folder
+// and its repository" — and the hook waited out its whole budget in silence
+// (drellem2/pogo#314). The caller must see the same text for
+// trustPartnerSettleTicks before believing it: a row can be read half-drawn.
+func unknownTrustPartner(output []byte) string {
+	lines := screenLines(output)
+	for i := len(lines) - 1; i >= 0; i-- {
+		l, h := trustRowText(lines[i])
+		if !h || classifyTrustLabel(l) != trustRowRefuse {
+			continue
+		}
+		if i+1 < len(lines) && collapse(lines[i+1]) != "" {
+			return unknownTrustRow(lines[i+1])
+		}
+		// Nothing directly below. Only when the render has gone on past the
+		// refusing row (the footer) is the row above its partner; until then the
+		// partner may just be late, and the row above is the dialog's body.
+		if i > 0 && collapse(strings.Join(lines[i+1:], "")) != "" {
+			return unknownTrustRow(lines[i-1])
+		}
+		return ""
+	}
+	return ""
+}
+
+// unknownTrustRow returns line's text if it is neither blank nor a known label.
+func unknownTrustRow(line string) string {
+	if l, _ := trustRowText(line); l != "" && classifyTrustLabel(l) == trustRowUnknown {
+		return strings.TrimSpace(line)
+	}
+	return ""
+}
+
+// trustPartnerSettleTicks is how many consecutive polls must read the same
+// unrecognised partner row before it is reported: 2s at the production poll.
+const trustPartnerSettleTicks = 8
+
 // composerReady reports whether Claude's composer has rendered, which proves
 // the trust dialog is not on screen: the dialog blocks the TUI, and the
 // ready-markers are absent for as long as it is up (that is precisely why
@@ -286,7 +353,9 @@ var TrustDialogTimeout = agent.DefaultNudgeProfile.InitialNudgeTimeout
 //     trusting row (whichever direction the labels were drawn in) and the
 //     screen is re-scanned before anything else is sent;
 //   - fails closed: a highlight on a label that is neither gets no keystroke at
-//     all, and the spent budget records drift;
+//     all, and neither does a highlighted refusing row whose partner is
+//     unrecognised. The wording is logged once and the dialog stays held as a
+//     pre-composer gate, so nothing else in pogo types into it (mg-6afd8);
 //   - waits for the composer: after Enter the watch continues until the
 //     composer is up. An exit in that window is trustWatchRefused — distinct
 //     and loud, never folded into confirmed or drift.
@@ -325,6 +394,10 @@ const (
 	// composer never appeared, and that is NOT evidence that the ready sentinel
 	// went stale. Recording it as drift would page about the wrong thing.
 	trustWatchAPIKeyGate
+	// trustWatchTrustGate: the budget was spent with the trust dialog on screen
+	// and unanswered, because the hook did not recognise its rows. The marker
+	// matched, so this is not sentinel drift either (mg-6afd8).
+	trustWatchTrustGate
 )
 
 func (o trustWatchOutcome) String() string {
@@ -339,6 +412,8 @@ func (o trustWatchOutcome) String() string {
 		return "refused"
 	case trustWatchAPIKeyGate:
 		return "api-key-gate"
+	case trustWatchTrustGate:
+		return "trust-gate"
 	}
 	return "unknown"
 }
@@ -365,6 +440,10 @@ func watchForTrustDialog(a *agent.Agent, budget, poll time.Duration) {
 		reportTrustRefused(a)
 	case trustWatchAPIKeyGate:
 		// Already reported when the prompt was first seen; not a drift sample.
+	case trustWatchTrustGate:
+		// The registry reports the withheld kickoff (agent_held_at_gate).
+		log.Printf("agent %s: Claude Code is still stopped at its workspace trust dialog after %s and pogo did not "+
+			"answer it; the agent has taken no prompt. Remedy: %s", a.Name, budget, TrustDialogRemedy)
 	}
 }
 
@@ -514,8 +593,17 @@ func trustDialogWatch(a *agent.Agent, budget, poll time.Duration, now func() tim
 	// trustWatchAPIKeyGate. The watch keeps running after it: a human may answer
 	// the prompt through the PTY, and the trust dialog can still follow.
 	apiKeyGateSeen := false
+	// trustGateSeen: the trust dialog was on screen. Until the hook answers it,
+	// a spent budget is trustWatchTrustGate.
+	trustGateSeen := false
+	// partner is the unrecognised row last read beside the refusing one, and
+	// partnerTicks how many polls in a row have read it.
+	partner, partnerTicks := "", 0
 	spent := func() trustWatchOutcome {
 		o := spentBudgetOutcome(a.Done(), answered)
+		if o == trustWatchDrift && trustGateSeen && !answered {
+			return trustWatchTrustGate
+		}
 		if o == trustWatchDrift && apiKeyGateSeen {
 			return trustWatchAPIKeyGate
 		}
@@ -555,10 +643,26 @@ func trustDialogWatch(a *agent.Agent, budget, poll time.Duration, now func() tim
 			if answered || !matchesTrustDialog(output) {
 				continue
 			}
+			// Hold from the first sighting, not once the budget is spent: the
+			// initial nudge's budget is the same length, and a hold set then
+			// would race the keystroke it exists to stop.
+			trustGateSeen = true
+			a.HoldAtPreComposerGate(TrustDialogGateName)
 			row, label, move := highlightedTrustRow(output)
 			switch row {
 			case trustRowNone:
-				// Body drawn, rows not yet: wait for the next tick.
+				// Body drawn, rows not yet: wait for the next tick. Unless the
+				// missing row IS drawn and is one the hook does not know.
+				p := unknownTrustPartner(output)
+				if p == "" || p != partner {
+					partner, partnerTicks = p, 0
+				}
+				partnerTicks++
+				if p != "" && partnerTicks >= trustPartnerSettleTicks && !failClosedLogged {
+					failClosedLogged = true
+					log.Printf("agent %s: trust dialog highlights refusing row %q beside unrecognised row %q — sending nothing (fail closed); "+
+						"the dialog wording has probably changed. Remedy: %s", a.Name, label, p, TrustDialogRemedy)
+				}
 			case trustRowRefuse:
 				if moves < maxTrustRowMoves && move != 0 {
 					moves++
@@ -592,6 +696,7 @@ func trustDialogWatch(a *agent.Agent, budget, poll time.Duration, now func() tim
 					continue
 				}
 				answered = true
+				a.ReleasePreComposerGate(TrustDialogGateName)
 			}
 		}
 	}

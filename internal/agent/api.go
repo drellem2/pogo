@@ -64,6 +64,10 @@ type AgentInfo struct {
 	// RateLimitedSince (RFC 3339) is when RateLimited was set; omitted when the
 	// agent is not rate-limited.
 	RateLimitedSince time.Time `json:"rate_limited_since,omitempty"`
+	// HeldGate names the pre-composer screen (Claude Code's workspace trust
+	// dialog, say) a running agent is stopped on, waiting for a human. Such an
+	// agent has taken no prompt and does no work. Omitted otherwise.
+	HeldGate string `json:"held_gate,omitempty"`
 	// ParkedAt (RFC 3339) is set only on status=parked entries, which are
 	// synthesized from on-disk park flags rather than live registry state.
 	ParkedAt string `json:"parked_at,omitempty"`
@@ -396,7 +400,8 @@ type DiagnoseInfo struct {
 	RestartSuppressed bool `json:"restart_suppressed,omitempty"`
 
 	// Health is a summary string: "healthy", "idle", "stalled",
-	// "failing_turns", "rate_limited", "no_mail_loop", "exited", or "dead".
+	// "failing_turns", "held_at_gate", "rate_limited", "no_mail_loop",
+	// "exited", or "dead".
 	//
 	// It is a TOKEN, not a sentence: every value here is a label a machine
 	// matches on, and several of them ("failing_turns" above all) are summaries
@@ -598,6 +603,11 @@ func diagnoseAgentAt(a *Agent, now time.Time, windows []CronWindow, wakes []Pend
 		// same injected now as every other age in this struct, so a caller
 		// cannot get a recency that was measured against a different clock.
 		healthDetail = transcript.Reading(now)
+	case info.HeldGate != "":
+		// Alive, quiet, and never going to act: the harness is stopped on a
+		// screen pogo will not answer (mg-6afd8). "idle" would be a lie.
+		health = "held_at_gate"
+		healthDetail = fmt.Sprintf("stopped at %q before taking any prompt; a human must answer it", info.HeldGate)
 	case info.RateLimited:
 		health = "rate_limited"
 	case mailCheckMissing:
@@ -702,6 +712,7 @@ func agentInfo(a *Agent) AgentInfo {
 	// state reported for those would be a claim about a process that is not
 	// there.
 	if info.Status == StatusRunning {
+		info.HeldGate = a.HeldGate()
 		state, why := hookarm.Resolve(dir, info.StartTime)
 		info.MailWarn = string(state)
 		info.MailWarnDetail = why

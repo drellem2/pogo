@@ -36,6 +36,9 @@ type EarlyExit struct {
 	// is the trust-dialog signature: the process died before it could accept
 	// a prompt.
 	ComposerSeen bool
+	// Gate is the pre-composer gate the harness was still parked on when it
+	// exited, or "". See HeldGate.
+	Gate string
 	// LastOutput is the tail of the PTY ring, ANSI-stripped.
 	LastOutput string
 }
@@ -57,8 +60,13 @@ func (a *Agent) coldStartWindow() time.Duration {
 // stop is never early, however quick — `pogo agent stop` two seconds after a
 // spawn is an operator's choice, not a dead worker. Exit status does not
 // matter: Codex refusing its trust dialog exits 0.
-func isEarlyExit(typ AgentType, stopRequested bool, lived, window time.Duration) bool {
-	return typ == TypePolecat && !stopRequested && lived >= 0 && lived < window
+//
+// An agent still parked on a pre-composer gate is in its cold start however long
+// it has lived: it has taken no prompt. Without that, polecat 823d5 — killed at
+// the trust dialog by the nudge its 60s window ends with, so 61s old — was not
+// reported to anyone (mg-6afd8).
+func isEarlyExit(typ AgentType, stopRequested bool, lived, window time.Duration, atGate bool) bool {
+	return typ == TypePolecat && !stopRequested && lived >= 0 && (lived < window || atGate)
 }
 
 // EarlyExit reports whether this agent's exit was a cold-start death, and its
@@ -73,7 +81,11 @@ func (a *Agent) EarlyExit() (EarlyExit, bool) {
 	a.mu.Unlock()
 
 	window := a.coldStartWindow()
-	if !exited || !isEarlyExit(a.Type, stopRequested, lived, window) {
+	if !exited {
+		return EarlyExit{}, false
+	}
+	gate := a.HeldGate()
+	if !isEarlyExit(a.Type, stopRequested, lived, window, gate != "") {
 		return EarlyExit{}, false
 	}
 	return EarlyExit{
@@ -81,6 +93,7 @@ func (a *Agent) EarlyExit() (EarlyExit, bool) {
 		After:        lived,
 		Window:       window,
 		ComposerSeen: a.promptReadySeen.Load(),
+		Gate:         gate,
 		LastOutput:   string(StripANSI(a.outputBuf.Last(512))),
 	}, true
 }
@@ -101,6 +114,9 @@ func (a *Agent) emitEarlyExit() {
 		"cold_start_window_sec": e.Window.Seconds(),
 		"composer_seen":         e.ComposerSeen,
 		"provider":              a.ProviderID(),
+	}
+	if e.Gate != "" {
+		details["gate"] = e.Gate
 	}
 	if e.LastOutput != "" {
 		details["last_output"] = e.LastOutput

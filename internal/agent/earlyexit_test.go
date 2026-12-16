@@ -13,17 +13,20 @@ func TestIsEarlyExit(t *testing.T) {
 		typ           AgentType
 		stopRequested bool
 		lived         time.Duration
+		atGate        bool
 		want          bool
 	}{
-		{"polecat dies 3s in (#177)", TypePolecat, false, 3 * time.Second, true},
-		{"polecat dies after its cold start", TypePolecat, false, 2 * time.Minute, false},
-		{"polecat stopped on request 2s in", TypePolecat, true, 2 * time.Second, false},
-		{"crew dies 3s in", TypeCrew, false, 3 * time.Second, false},
-		{"exactly at the window edge is no longer early", TypePolecat, false, window, false},
+		{"polecat dies 3s in (#177)", TypePolecat, false, 3 * time.Second, false, true},
+		{"polecat dies after its cold start", TypePolecat, false, 2 * time.Minute, false, false},
+		{"polecat stopped on request 2s in", TypePolecat, true, 2 * time.Second, false, false},
+		{"crew dies 3s in", TypeCrew, false, 3 * time.Second, false, false},
+		{"exactly at the window edge is no longer early", TypePolecat, false, window, false, false},
+		{"polecat dies past the window, still at a gate (823d5)", TypePolecat, false, 61 * time.Second, true, true},
+		{"polecat at a gate stopped on request", TypePolecat, true, 5 * time.Minute, true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isEarlyExit(tt.typ, tt.stopRequested, tt.lived, window); got != tt.want {
+			if got := isEarlyExit(tt.typ, tt.stopRequested, tt.lived, window, tt.atGate); got != tt.want {
 				t.Errorf("isEarlyExit = %v, want %v", got, tt.want)
 			}
 		})

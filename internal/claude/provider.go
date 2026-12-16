@@ -72,6 +72,9 @@ var Provider = agent.Provider{
 	PostSpawnHook: TrustDialogHook,
 	SessionHook:   ModalHook,
 
+	// The screens a blind Enter would answer; asked right before pogo types.
+	PreComposerGate: preComposerGate,
+
 	// PTYSize nil — Claude uses pogo's default 200×50 winsize.
 
 	// Claude Code keeps a per-project auto-memory index at

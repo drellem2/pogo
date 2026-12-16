@@ -554,6 +554,9 @@ Use --json for the raw structured response.`,
 				if a.RateLimited {
 					marker = "  ⚠ rate-limited"
 				}
+				if a.HeldGate != "" {
+					marker += fmt.Sprintf("  ⚠ held at %q", a.HeldGate)
+				}
 				fmt.Fprintf(&b, "  %-20s  %-8s  %-10s  pid=%-6d  uptime=%s%s\n",
 					a.Name, a.Type, a.Status, a.PID, a.Uptime, marker)
 			}
@@ -2569,6 +2572,9 @@ default is a quarter of that.`,
 						if a.RateLimited {
 							extra += "  rate-limited"
 						}
+						if a.HeldGate != "" {
+							extra += fmt.Sprintf("  held-at=%q", a.HeldGate)
+						}
 						if a.LastActivity != "" {
 							extra += fmt.Sprintf("  last-activity=%s", a.LastActivity)
 						}
@@ -2591,6 +2597,10 @@ Health states:
   idle         — quiet for over 30s but within the stall threshold (alive, between cycles)
   stalled      — quiet for longer than the stall threshold
   rate_limited — alive but wedged on the provider's usage-limit modal (gh #45)
+  held_at_gate — the harness is stopped on a screen it draws before its composer
+                 (the workspace trust dialog, the custom-API-key prompt) and
+                 pogo will not answer it. It has taken no prompt. Answer the
+                 screen by hand, then stop and re-dispatch the agent
   no_mail_loop — has no mail-check schedule: it can be mailed, but nothing will
                  wake it to read the mail. Reported for an agent pogod expects
                  to be running (mg-de08) and for any configured agent that IS

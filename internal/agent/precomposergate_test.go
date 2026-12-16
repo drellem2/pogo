@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -122,5 +123,101 @@ func TestVerifyStartAndRenudge_GateIgnoredOnceComposerSeen(t *testing.T) {
 
 	if got := readAll(); got != "\r\r" {
 		t.Errorf("expected the ordinary 2 renudges once the composer was seen; got %q", got)
+	}
+}
+
+// TestReleasedGateIsNotHeldAgainFromTheScreen: the answered screen's text stays
+// in the output ring, so the provider's own recogniser must not re-hold it. A
+// different gate is still held.
+func TestReleasedGateIsNotHeldAgainFromTheScreen(t *testing.T) {
+	screen := testGate
+	a := &Agent{Name: "gate-release", outputBuf: NewRingBuffer(1024), nudge: DefaultNudgeProfile,
+		provider: &Provider{PreComposerGate: func([]byte) string { return screen }}}
+	if g := a.HeldGate(); g != testGate {
+		t.Fatalf("HeldGate = %q with the screen showing and no hook, want %q", g, testGate)
+	}
+	a.HoldAtPreComposerGate(testGate)
+	a.ReleasePreComposerGate(testGate)
+	if g := a.HeldGate(); g != "" {
+		t.Errorf("HeldGate = %q after release, want none", g)
+	}
+	screen = "another gate"
+	if g := a.HeldGate(); g != screen {
+		t.Errorf("HeldGate = %q, want %q", g, screen)
+	}
+	a.promptReadySeen.Store(true)
+	if g := a.HeldGate(); g != "" {
+		t.Errorf("HeldGate = %q once the composer was seen, want none", g)
+	}
+}
+
+// TestDiagnoseAtAGateIsNotHealthy: a fresh dialog is recent output, which reads
+// as "healthy" to anything that only looks at the clock.
+func TestDiagnoseAtAGateIsNotHealthy(t *testing.T) {
+	reg, err := NewRegistry(shortSocketDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.StopAll(2 * time.Second) })
+	a, err := reg.Spawn(SpawnRequest{Name: "gate-diag", Type: TypePolecat, Command: []string{"cat"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := reg.diagnose(a); d.Health == "held_at_gate" {
+		t.Fatal("control: held with no gate")
+	}
+	a.HoldAtPreComposerGate(testGate)
+	d := reg.diagnose(a)
+	if d.Health != "held_at_gate" || !strings.Contains(d.HealthDetail, testGate) || d.HeldGate != testGate {
+		t.Errorf("Health=%q detail=%q held=%q, want held_at_gate naming the gate", d.Health, d.HealthDetail, d.HeldGate)
+	}
+}
+
+// TestLaterNudgesWithheldAtPreComposerGate: an agent that survives at a dialog
+// is one a mail pointer can reach, and a static dialog is idle, so wait-idle is
+// no protection (mg-6afd8). The ungated arm is the positive control.
+func TestLaterNudgesWithheldAtPreComposerGate(t *testing.T) {
+	for _, tt := range []struct {
+		name, gate string
+		mode       NudgeMode
+		receipt    bool
+	}{
+		{"later-idle", testGate, NudgeWaitIdle, false},
+		{"later-confirm", testGate, NudgeConfirm, true},
+		{"later-control", "", NudgeWaitIdle, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reg, err := NewRegistry(shortSocketDir(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { reg.StopAll(2 * time.Second) })
+			a, err := reg.Spawn(SpawnRequest{Name: tt.name, Type: TypePolecat,
+				Command: []string{"bash", "-c", "echo parked; cat"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.nudge.IdleThreshold = 200 * time.Millisecond
+			if tt.receipt {
+				a.receiptFile = t.TempDir() + "/receipts"
+			}
+			a.HoldAtPreComposerGate(tt.gate)
+
+			err = a.NudgeWithMode("mail-pointer", tt.mode, 5*time.Second)
+			time.Sleep(200 * time.Millisecond)
+			typed := strings.Contains(string(a.RecentOutput(4096)), "mail-pointer")
+			if tt.gate == "" {
+				if err != nil || !typed {
+					t.Fatalf("control: err=%v typed=%v, want an ordinary delivery", err, typed)
+				}
+				return
+			}
+			if !errors.Is(err, ErrNudgeNotWritten) || !strings.Contains(err.Error(), tt.gate) {
+				t.Errorf("err = %v, want ErrNudgeNotWritten naming the gate", err)
+			}
+			if typed {
+				t.Error("the nudge was typed onto the gate")
+			}
+		})
 	}
 }

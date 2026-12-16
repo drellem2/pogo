@@ -1247,6 +1247,10 @@ func wakeConditionAddressee(name, message string) error {
 	if a == nil {
 		return fmt.Errorf("agent %s is not running", name)
 	}
+	// Nudge types unconditionally; a trust dialog would take it as an answer.
+	if gate := a.HeldGate(); gate != "" {
+		return fmt.Errorf("agent %s is stopped at the %q screen; wake withheld", name, gate)
+	}
 	return a.Nudge(message)
 }
 
@@ -1988,6 +1992,12 @@ Flags:
 
 	agentRegistry.SetOnStart(func(a *agent.Agent) {
 		noteAgentStarted(conditions, a.Name, time.Now())
+	})
+
+	// An agent whose kickoff was withheld at a trust dialog or API-key prompt
+	// stays running and will never act. Say so (mg-6afd8, drellem2/pogo#314).
+	agentRegistry.SetOnGateHeld(func(a *agent.Agent, gate string) {
+		notifyGateHeld(a, gate, coordinator, alerts.Transport)
 	})
 
 	agentRegistry.SetOnExit(func(a *agent.Agent, err error) {

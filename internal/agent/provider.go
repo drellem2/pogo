@@ -122,6 +122,14 @@ type Provider struct {
 	// nil = no hook. (Claude: auto-dismiss the workspace trust dialog.)
 	PostSpawnHook func(a *Agent)
 
+	// PreComposerGate names the screen in output that the harness is stopped on
+	// before its composer and that a blind Enter would answer, or returns "".
+	// pogo asks it right before typing into an agent whose composer it has
+	// never seen. nil = the harness has no such screen pogo knows of. See
+	// precomposergate.go. (Claude: the workspace trust dialog and the
+	// custom-API-key prompt.)
+	PreComposerGate func(output []byte) string
+
 	// SessionHook runs for the agent's whole lifetime. nil = no hook.
 	// (Claude: the mid-session modal-dismissal watcher.)
 	SessionHook SessionHookFunc
