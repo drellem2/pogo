@@ -58,3 +58,23 @@ func LivePolecatSet(registryPolecats []string) (map[string]bool, error) {
 	}
 	return live, nil
 }
+
+// HomeNames returns the names of this machine's standing agents: the
+// coordinator and every crew agent with a prompt installed. Their homes sit in
+// PromptDir() beside the folders --no-worktree polecats leave there, so the GC
+// that reclaims those needs to know which are not a worker's
+// (drellem2/pogo#315). The map is never nil on success. An unreadable prompt
+// tree is an error, not a machine with no crew; see ListPrompts.
+func HomeNames() (map[string]bool, error) {
+	prompts, err := ListPrompts()
+	if err != nil {
+		return nil, err
+	}
+	homes := map[string]bool{CoordinatorName(): true}
+	for _, p := range prompts {
+		if p.Category != "templates" {
+			homes[p.Name] = true
+		}
+	}
+	return homes, nil
+}

@@ -665,7 +665,9 @@ worktree. But branches accumulate, and a worktree can still leak if pogod
 itself dies mid-polecat. pogo garbage-collects both, plus orphaned polecat
 directories under `~/.pogo/polecats` — dirs no longer in `git worktree
 list` whose files were never deleted because the exit cleanup never got to
-run (gh #31).
+run (gh #31). It also removes the folders that finished `--no-worktree`
+polecats leave in `~/.pogo/agents`, and never anything else there; see
+[`docs/polecat-worktrees.md`](polecat-worktrees.md#the-folders-of---no-worktree-polecats).
 
 The collector (`internal/gitgc`) only ever touches artifacts whose work
 item has **concluded**: an archived ticket's branch is deleted

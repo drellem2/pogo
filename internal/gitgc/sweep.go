@@ -55,6 +55,15 @@ type Options struct {
 	// from a live polecat in the first place. The scan stays for the legacy
 	// dirs it left behind, and for the pogod-died-mid-polecat case.
 	PolecatsDir string
+	// AgentsDir, when set, is scanned for folders left by finished
+	// --no-worktree polecats, whose cwd is AgentsDir/<name> instead of a
+	// worktree (drellem2/pogo#315). See sweepAgentDirs. Empty skips the scan.
+	AgentsDir string
+	// AgentHomes names the standing agents — crew and the coordinator — whose
+	// homes share AgentsDir (agent.HomeNames). Their folders are never
+	// candidates. Required with AgentsDir: nil means the caller does not know,
+	// and the scan is skipped with an error.
+	AgentHomes map[string]bool
 	// SessionTempDirs, when set, returns the absolute harness session temp
 	// dirs made for an agent working in workdir (in practice
 	// providers.SessionTempDirs; see agent.Provider.SessionTempDir). A
@@ -155,8 +164,16 @@ type Result struct {
 	// dry run, that would be); SessionTempKept the orphan ones kept, with why.
 	SessionTempRemoved []SessionTempAction
 	SessionTempKept    []SessionTempAction
-	PruneOutput        string
-	Errors             []string
+	// AgentDirsRemoved lists finished --no-worktree polecats' folders removed
+	// (or, in a dry run, that would be); AgentDirsKept those that belong to a
+	// work item and were kept, with why. AgentDirsNotWorkers names every other
+	// folder there — crew homes, shared folders, names that resolve to no work
+	// item — so a reader can check that none of them was a candidate.
+	AgentDirsRemoved    []AgentDirAction
+	AgentDirsKept       []AgentDirAction
+	AgentDirsNotWorkers []string
+	PruneOutput         string
+	Errors              []string
 }
 
 // Sweep runs one GC pass over opts.Repo:
@@ -171,6 +188,9 @@ type Result struct {
 // When Options.SessionTempDirs is set, a reclaimed worktree or orphan dir takes
 // its harness session temp dirs with it, and orphan temp dirs whose owner's
 // directory is already gone are reclaimed under the same gate (gh #203).
+//
+// When Options.AgentsDir is set, folders left there by finished --no-worktree
+// polecats are reclaimed last (drellem2/pogo#315).
 //
 // Worktrees are handled before branches so that removing a worktree frees
 // its branch for deletion in the same pass. Sweep is conservative: an
@@ -439,6 +459,9 @@ func Sweep(opts Options) (Result, error) {
 		res.BranchesDeleted = append(res.BranchesDeleted, action)
 	}
 
+	// --- Phase 3: finished --no-worktree polecats' folders ---------------
+	sweepAgentDirs(opts, tickets, &res)
+
 	return res, nil
 }
 
@@ -663,6 +686,10 @@ func (r Result) Summary() string {
 		fmt.Fprintf(&b, "  session temp dirs: %s %d, kept %d\n", verb, len(r.SessionTempRemoved), len(r.SessionTempKept))
 	}
 
+	if len(r.AgentDirsRemoved)+len(r.AgentDirsKept)+len(r.AgentDirsNotWorkers) > 0 {
+		fmt.Fprintf(&b, "  --no-worktree folders: %s %d, kept %d\n", verb, len(r.AgentDirsRemoved), len(r.AgentDirsKept))
+	}
+
 	if len(r.WorktreesRemoved) > 0 {
 		fmt.Fprintf(&b, "  worktrees %s:\n", verb)
 		for _, w := range sortedWorktrees(r.WorktreesRemoved) {
@@ -680,6 +707,21 @@ func (r Result) Summary() string {
 		for _, w := range sortedWorktrees(r.WorktreesKept) {
 			fmt.Fprintf(&b, "    %s\n", w.String())
 		}
+	}
+	if len(r.AgentDirsRemoved) > 0 {
+		fmt.Fprintf(&b, "  --no-worktree folders %s:\n", verb)
+		for _, a := range r.AgentDirsRemoved {
+			fmt.Fprintf(&b, "    %s\n", a.String())
+		}
+	}
+	if len(r.AgentDirsKept) > 0 {
+		fmt.Fprintf(&b, "  --no-worktree folders kept:\n")
+		for _, a := range r.AgentDirsKept {
+			fmt.Fprintf(&b, "    %s\n", a.String())
+		}
+	}
+	if n := len(r.AgentDirsNotWorkers); n > 0 {
+		fmt.Fprintf(&b, "  other folders beside them, never candidates (%d): %s\n", n, strings.Join(r.AgentDirsNotWorkers, ", "))
 	}
 	if len(r.SessionTempRemoved) > 0 {
 		fmt.Fprintf(&b, "  session temp dirs %s:\n", verb)

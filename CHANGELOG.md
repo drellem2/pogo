@@ -20,6 +20,17 @@ is the curated, human-readable summary kept in sync at each release cut.
   `POGO_RECLAIM_DOCKER_RAW` overrides the Docker path. **Not live until `pogo
   service install-reclaim` is re-run.**
 
+- **`pogo gc` and pogod's sweep remove the folders finished `--no-worktree`
+  polecats leave in `~/.pogo/agents` (drellem2/pogo#315, mg-36731).** Until now
+  nothing did: one host held about 90 of them, 2.5 GB in all. A folder goes only
+  when its name resolves to a done or archived work item and no running polecat,
+  crew agent or coordinator has the name. It is kept and reported when it holds
+  a git checkout with uncommitted or unpushed work, a checkout that cannot be
+  read (any that is not git's counts), or any loose file. `--force` does not
+  apply to these folders.
+  **pogod does this on its own after the upgrade**; run `pogo gc` first to see
+  the list, or set `[gitgc] enabled = false`.
+
 ## [0.14.0] - 2026-12-12
 
 ### Added

@@ -4527,7 +4527,7 @@ The path is resolved to an absolute path and the git root is discovered automati
 	var gcListPreserved bool
 	var cmdGC = &cobra.Command{
 		Use:   "gc",
-		Short: "Garbage-collect stale polecat branches and leaked worktrees",
+		Short: "Garbage-collect stale polecat branches, leaked worktrees and finished workers' folders",
 		Long: `gc deletes stale polecat-* branches and reclaims leaked git worktrees
 whose work items have concluded (done or archived). It also removes orphaned
 polecat directories under ~/.pogo/polecats — dirs left behind with files but
@@ -4539,6 +4539,18 @@ A reclaimed polecat's harness session temp dir (Claude Code's
 ${CLAUDE_CODE_TMPDIR:-/tmp}/claude-<uid>/<slug-of-workdir>) is deleted with its
 tree, and one whose polecat directory is already gone is deleted under the same
 live/concluded gate (gh #203). Crew and non-pogo session dirs are never touched.
+
+A polecat spawned with --no-worktree runs in ~/.pogo/agents/<name> instead of a
+worktree, and gc removes that folder too once the polecat is finished (gh #315).
+A folder there is a candidate only if its name resolves to a done or archived
+work item, no running or witnessed polecat has the name, and no crew agent or
+coordinator does. Everything else in ~/.pogo/agents is left alone, and the report
+names it. A candidate is still KEPT and reported when it holds a git checkout, at
+any depth, with uncommitted or unpushed work, a checkout whose state cannot be
+read (one made by any tool but git counts), or any file outside a checkout that
+pogo or the harness did not put there. These folders belong to no
+repository: they are listed whatever --repo says, and --force does NOT apply to
+them. Rescue what matters from a kept one, then delete it by hand.
 
 It is the manual entry point to the same internal/gitgc logic pogod runs
 on startup and on a periodic ticker. Branches and worktrees of in-flight
@@ -4665,7 +4677,15 @@ parseable document while a human can still watch the scan move.`,
 			// Best-effort: without a resolvable home dir the orphan-dir
 			// scan is skipped and gc still sweeps branches and worktrees.
 			polecatsDir, _ := gitgc.DefaultPolecatsDir()
+			// An unreadable prompt tree leaves homes nil, and the sweep then
+			// skips the agent folders and says so.
+			homes, herr := agent.HomeNames()
+			if herr != nil && !jsonOutput {
+				fmt.Printf("warning: cannot tell which agent folders are standing agents' homes: %v\n\n", herr)
+			}
 			res, err := gitgc.Sweep(gitgc.Options{
+				AgentsDir:    agent.PromptDir(),
+				AgentHomes:   homes,
 				Repo:         repo,
 				LivePolecats: live,
 				DryRun:       !gcApply,
@@ -4691,7 +4711,7 @@ parseable document while a human can still watch the scan move.`,
 	cmdGC.Flags().StringVar(&gcRepo, "repo", ".", "git repository to garbage-collect")
 	cmdGC.Flags().BoolVar(&gcApply, "apply", false, "actually delete (default: dry run)")
 	cmdGC.Flags().BoolVar(&gcForce, "force", false,
-		"also reclaim worktrees holding uncommitted work (DISCARDS that work)")
+		"also reclaim worktrees holding uncommitted work (DISCARDS that work; never applies to ~/.pogo/agents folders)")
 	cmdGC.Flags().BoolVar(&gcListPreserved, "list-preserved", false,
 		"list the retained worktrees across all repos and what is in them; change nothing "+
 			"(streams as it scans; progress on stderr)")

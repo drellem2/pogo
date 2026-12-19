@@ -158,6 +158,45 @@ There is no index and no HEAD to compare its files against, so "uncommitted" is
 not a property the directory has. The owner's concluded ticket is the only
 signal available about the leftovers.
 
+## The folders of `--no-worktree` polecats
+
+A polecat spawned with `--no-worktree` has no tree under `~/.pogo/polecats`. It
+runs in `~/.pogo/agents/<name>`, and nothing removes that folder when it exits.
+The same collector reclaims it (drellem2/pogo#315): `pogo gc`, and pogod's own
+sweep once per pass. The code is `internal/gitgc/agentdirs.go`.
+
+`~/.pogo/agents` is shared with crew homes, prompts, templates, sockets and
+receipts, so the collector has no list of names to skip. A folder is a candidate
+only when all of these hold:
+
+- its name resolves to a work item, by the resolver worktrees use
+  (`TicketIndex.OwnerState`), and that item is done or archived;
+- no running or witnessed polecat has the name;
+- no crew agent or coordinator has the name (`agent.HomeNames`). The resolver
+  reads any hex run as an item code, so a crew agent called `pm-cafe` would
+  otherwise match `mg-cafe`.
+
+A candidate is kept, and reported with the reason, when it holds any of:
+
+- a git checkout, at any depth, with uncommitted changes, a stash, or commits
+  that are on no remote-tracking ref and have no equivalent on
+  `origin/main`. A clone is asked about every ref, not only `HEAD`, because
+  deleting it deletes them all. A linked worktree is asked what any polecat
+  worktree is asked;
+- a checkout whose state cannot be read: a damaged `.git`, or a checkout made by
+  any tool other than git, recognised by a file named `checkout` in a dot
+  directory at its top. gc cannot ask such a tool what was pushed, so it keeps
+  even a clean one;
+- any file outside a checkout, except what pogod and the harness write there
+  (`.claude/settings.local.json`, `.claude/scheduled_tasks.lock`, and
+  `pogo-mailhook.stamp` in any `.claude/`). The rest of `.claude/` counts as
+  work, since agents keep memory and worktrees in it.
+
+Files a checkout ignores do not count, as with a worktree. The harness session
+temp dir goes with the folder. `--force` does **not** apply: it is aimed at one
+repository's worktrees and these folders belong to none, so clear a kept one by
+hand. `pogo gc --list-preserved` does not list them; the `pogo gc` dry run does.
+
 ## Who counts as live: two sources, one answer
 
 The ownership rule above says which *string* names a worktree's owner. A

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/drellem2/pogo/internal/agent"
@@ -69,7 +70,8 @@ var loadTicketIndexFn = gitgc.LoadTicketIndex
 func runGitGCSweep(reg *agent.Registry, cfg config.GitGCConfig, notify string) {
 	polecatsDir, pdErr := gitgc.DefaultPolecatsDir()
 	repos := gitGCRepos(reg, cfg, polecatsDir)
-	if len(repos) == 0 {
+	agentsDir := agent.PromptDir()
+	if len(repos) == 0 && !hasSubdir(agentsDir) {
 		return
 	}
 	tickets, err := loadTicketIndexFn()
@@ -155,9 +157,63 @@ func runGitGCSweep(reg *agent.Registry, cfg config.GitGCConfig, notify string) {
 			}
 		}
 	}
+	sweepAgentFolders(reg, agentsDir, tickets)
 	// Persist whatever this sweep raised or cleared. The sweep runs on a ticker,
 	// long after startup's report() has flushed, so it has to flush its own.
 	conditions.flush()
+}
+
+// sweepAgentFolders reclaims the folders finished --no-worktree polecats left in
+// $POGO_HOME/agents (drellem2/pogo#315). They belong to no repository, so this
+// runs once per pass, and runs even when there is no repository to sweep. The
+// live set is read again here: the repository sweeps before this can take
+// minutes, and a worker spawned meanwhile already has its folder.
+func sweepAgentFolders(reg *agent.Registry, agentsDir string, tickets gitgc.TicketIndex) {
+	live, err := livePolecatSet(reg)
+	if err != nil {
+		log.Printf("pogod: git GC agent folders skipped — cannot read polecat witness: %v", err)
+		return
+	}
+	homes, err := agent.HomeNames()
+	if err != nil {
+		log.Printf("pogod: git GC agent folders skipped — cannot tell which are standing agents' homes: %v", err)
+		return
+	}
+	res, err := gitgc.SweepAgentDirs(gitgc.Options{
+		AgentsDir:       agentsDir,
+		AgentHomes:      homes,
+		LivePolecats:    live,
+		Tickets:         tickets,
+		SessionTempDirs: providers.SessionTempDirs,
+		Logf:            gitGCLogf(agentsDir),
+	})
+	if err != nil {
+		log.Printf("pogod: git GC sweep of %s failed: %v", agentsDir, err)
+		return
+	}
+	if len(res.AgentDirsRemoved) > 0 || len(res.Errors) > 0 {
+		log.Printf("pogod: git GC %s — removed %d agent folders, %d session temp dirs, %d errors",
+			agentsDir, len(res.AgentDirsRemoved), len(res.SessionTempRemoved), len(res.Errors))
+	}
+	for _, e := range res.Errors {
+		log.Printf("pogod: git GC %s error: %s", agentsDir, e)
+	}
+}
+
+// hasSubdir reports whether dir holds at least one directory. A dir that cannot
+// be listed for any reason but absence counts as holding one, so that the sweep
+// runs and reports the error rather than passing over it.
+func hasSubdir(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // gitGCLogf returns the per-action logger for one repo's sweep, tagging every
