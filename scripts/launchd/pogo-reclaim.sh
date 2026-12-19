@@ -374,6 +374,10 @@ POGO_DIR="${POGO_HOME:-$HOME/.pogo}"
 REPORT_TMPDIR="${POGO_RECLAIM_TMPDIR:-${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)}}"
 REPORT_TMPDIR="${REPORT_TMPDIR%/}"
 CLAUDE_TMP="${POGO_RECLAIM_CLAUDE_TMP:-/private/tmp/claude-$(id -u 2>/dev/null)}"
+# Docker Desktop's disk file (pogo#315). It is SPARSE: `du -sk` reads the blocks
+# it has allocated, which is what it takes from the volume. Its apparent size
+# (`ls -l`, `stat`) is the disk's configured limit, so never report that.
+DOCKER_RAW="${POGO_RECLAIM_DOCKER_RAW:-$HOME/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw}"
 CONSUMER_REPORT=""
 CONSUMER_SUM_KB=0
 CONSUMER_UNMEASURED=0
@@ -440,6 +444,8 @@ measure_consumers() {
         fi
         consumer_row "polecat worktrees  $POGO_DIR/polecats" 0 "$POGO_DIR/polecats"
         consumer_row "refinery  $POGO_DIR/refinery" 0 "$POGO_DIR/refinery"
+        consumer_row "agent folders  $POGO_DIR/agents" 0 "$POGO_DIR/agents"
+        consumer_row "Docker Desktop disk file  $DOCKER_RAW" 0 "$DOCKER_RAW"
         consumer_row "Claude scratch root  $CLAUDE_TMP" 0 "$CLAUDE_TMP"
         consumer_row "~/.cache  $HOME/.cache" 0 "$HOME/.cache"
         if [ -n "$REPORT_TMPDIR" ]; then

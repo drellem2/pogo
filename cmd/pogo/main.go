@@ -1025,8 +1025,8 @@ cache, and nothing else — headroom, not a fix. When free space is still low
 after the trim and the module cache is not why, the job exits 4 and says so in
 the log and in a rate-limited mail, with a live, time-bounded du of the paths
 pogo and its agents write to (both Go caches, ~/.pogo/polecats,
-~/.pogo/refinery, $TMPDIR, /private/tmp/claude-<uid>, ~/.cache) and the swap
-reading. That list is not an account of the volume, and the mail says so.
+~/.pogo/refinery, ~/.pogo/agents, Docker Desktop's disk file, $TMPDIR,
+/private/tmp/claude-<uid>, ~/.cache) and the swap reading. That list is not an account of the volume, and the mail says so.
 
 ~/.pogo/bin/pogo-reclaim.sh is a STATIC COPY: a merge to main does not refresh
 it. Re-run this command after any change to the runner. Every fire logs the

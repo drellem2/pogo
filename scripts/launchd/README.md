@@ -974,8 +974,15 @@ never as a size, and the sum becomes "at least". A module-cache `du` that runs
 out exits **3** UNKNOWN. The
 report is deliberately not an account of the volume. On 2026-11-05 the largest
 grower was fseventsd swap in `/System/Volumes/VM` (pogo#258), which no `du` of
-the Data volume can see. `POGO_RECLAIM_TMPDIR` and `POGO_RECLAIM_CLAUDE_TMP`
-override two of the paths.
+the Data volume can see. `POGO_RECLAIM_TMPDIR`, `POGO_RECLAIM_CLAUDE_TMP` and
+`POGO_RECLAIM_DOCKER_RAW` override three of the paths.
+
+Since that run the report also has a row for `~/.pogo/agents` and one for Docker
+Desktop's disk file,
+`~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw`
+(drellem2/pogo#315). The Docker file is sparse, so its row is the allocated size
+from `du`, which is smaller than the size `ls -l` shows. With no Docker the row
+reads `absent`. The job reports both and deletes nothing from either.
 
 So every path through the script that could be mistaken for "the disk is
 handled" states the opposite, computed from the run's own numbers rather than

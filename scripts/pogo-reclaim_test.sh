@@ -69,7 +69,8 @@ GB=1048576 # KB in a GiB
 #                     removed gocache/00/old1-a (the trim itself is REAL: a real
 #                     `find -delete` against real files with real mtimes)
 #   du.map            "<path>\t<kb>" rows for any path other than the module
-#                     cache; kb "hang" makes that du sleep past any bound
+#                     cache; kb "hang" makes that du sleep past any bound,
+#                     kb "real" runs the system du on the path
 fixture() {
     WORK="$(mktemp -d)"
     STUBS="$WORK/bin"
@@ -120,6 +121,7 @@ for a in "$@"; do
         [ -z "$kb" ] && kb=0
     fi
     [ "$kb" = hang ] && exec sleep 30
+    [ "$kb" = real ] && kb="$(/usr/bin/du -sk "$a" | awk '{ print $1 }')"
     printf '%s\t%s\n' "$kb" "$a"
 done
 EOF
@@ -191,6 +193,7 @@ run() {
         POGO_HOME="$WORK/pogo" \
         POGO_RECLAIM_TMPDIR="$WORK/tmp" \
         POGO_RECLAIM_CLAUDE_TMP="$WORK/claude" \
+        POGO_RECLAIM_DOCKER_RAW="$WORK/Docker.raw" \
         env "$@" bash "$SCRIPT" 2>&1
     )"
     RC=$?
@@ -824,6 +827,51 @@ T1="$(date +%s)"
 [ $((T1 - T0)) -lt 15 ] && pass "bounded: $((T1 - T0))s, not the stub's 30s" || fail "took $((T1 - T0))s — the module-cache du was not bounded"
 case "$OUT" in *"measuring $WORK/modcache TIMED OUT after 1s"*) pass "says the measurement timed out" ;; *) fail "the timeout is not named: $OUT" ;; esac
 called "go clean" && fail "reclaimed a cache it could not measure" || pass "did not reclaim an unmeasured cache"
+cleanup
+
+echo "-- 13c. Docker's disk file and ~/.pogo/agents (drellem2/pogo#315) --"
+fixture
+mkdir -p "$WORK/pogo/agents"
+: > "$WORK/Docker.raw"
+du_map "$WORK/pogo/agents" $((2 * GB))
+du_map "$WORK/Docker.raw" $((16 * GB))
+echo $((7 * GB)) > "$WORK/free"
+echo $((460 * GB)) > "$WORK/total"
+echo $((1 * GB)) > "$WORK/cache"
+run
+[ "$RC" -eq 4 ] && pass "the fire reaches its verdict" || fail "expected 4, got $RC: $OUT"
+grep -qF "2.0G  agent folders  $WORK/pogo/agents" "$WORK/mail.log" && pass "the mail has the agents row with its size" || fail "no agents row of 2.0G in the mail"
+grep -qF "16.0G  Docker Desktop disk file  $WORK/Docker.raw" "$WORK/mail.log" && pass "the mail has the Docker row with its size" || fail "no Docker row of 16.0G in the mail"
+# 1 + 2 + 16: each new row is in the sum exactly once.
+grep -q "These rows sum to 19.0G of the 453.0G used" "$WORK/mail.log" && pass "each row is in the sum once" || fail "wrong sum: $(grep 'rows sum' "$WORK/mail.log")"
+cleanup
+
+echo "-- 13d. no Docker on the box: the row reads absent and nothing fails --"
+fixture
+echo $((7 * GB)) > "$WORK/free"
+echo $((460 * GB)) > "$WORK/total"
+echo $((1 * GB)) > "$WORK/cache"
+run
+[ "$RC" -eq 4 ] && pass "the fire reaches the same verdict without Docker" || fail "expected 4, got $RC: $OUT"
+row "Docker Desktop disk file  $WORK/Docker.raw" "absent" && pass "the Docker row reads absent" || fail "no absent Docker row: $OUT"
+grep -q "These rows sum to 1.0G of the 453.0G used" "$WORK/mail.log" && pass "absent adds nothing, and is not counted as unmeasured" || fail "wrong sum: $(grep 'rows sum' "$WORK/mail.log")"
+cleanup
+
+echo "-- 13e. a sparse Docker file shows its allocated size, read by the real du --"
+fixture
+# 2G apparent, 3M written.
+perl -e 'open F, ">", shift or die; print F "x" x (3 << 20); truncate F, 2 << 30 or die; close F or die' "$WORK/Docker.raw"
+APPARENT_KB=$(($(wc -c < "$WORK/Docker.raw") / 1024))
+ALLOC_KB="$(/usr/bin/du -sk "$WORK/Docker.raw" | awk '{ print $1 }')"
+[ "$APPARENT_KB" -eq $((2 * GB)) ] && [ "$ALLOC_KB" -lt $((100 * 1024)) ] && pass "control: the fixture is sparse (${ALLOC_KB}K allocated, ${APPARENT_KB}K apparent)" \
+    || fail "the fixture is not sparse (${ALLOC_KB}K allocated, ${APPARENT_KB}K apparent), so this section proves nothing"
+du_map "$WORK/Docker.raw" real
+echo $((7 * GB)) > "$WORK/free"
+echo $((460 * GB)) > "$WORK/total"
+echo $((1 * GB)) > "$WORK/cache"
+run
+row "Docker Desktop disk file  $WORK/Docker.raw" "$((ALLOC_KB / 1024))M  Docker" && pass "the row carries the allocated size" || fail "the Docker row is not $((ALLOC_KB / 1024))M: $(printf '%s\n' "$OUT" | grep Docker)"
+row "Docker Desktop disk file  $WORK/Docker.raw" "2.0G" && fail "the row carries the apparent size" || pass "the row does not carry the apparent size"
 cleanup
 
 # ---------------------------------------------------------------------------

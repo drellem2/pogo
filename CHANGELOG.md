@@ -10,6 +10,16 @@ is the curated, human-readable summary kept in sync at each release cut.
 
 ## [Unreleased]
 
+### Added
+
+- **The low-disk report has rows for `~/.pogo/agents` and Docker Desktop's disk
+  file (drellem2/pogo#315 part 1, mg-85996).** `pogo-reclaim.sh` did not look at
+  either, so their space was reported as "NOT attributed". The Docker file is
+  sparse and its row is the allocated size from `du`. Without Docker the row
+  reads `absent`. Report only: nothing in either place is deleted.
+  `POGO_RECLAIM_DOCKER_RAW` overrides the Docker path. **Not live until `pogo
+  service install-reclaim` is re-run.**
+
 ## [0.14.0] - 2026-12-12
 
 ### Added
