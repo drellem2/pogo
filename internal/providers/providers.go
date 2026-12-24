@@ -11,6 +11,8 @@
 package providers
 
 import (
+	"fmt"
+
 	"github.com/drellem2/pogo/internal/agent"
 	"github.com/drellem2/pogo/internal/claude"
 	"github.com/drellem2/pogo/internal/codex"
@@ -118,6 +120,27 @@ func SessionTempDirs(workdir string) []string {
 		}
 	}
 	return dirs
+}
+
+// SessionScratchDirs returns every known provider's per-session scratch folders
+// and the working directories of the sessions they were made for. See
+// agent.Provider.SessionScratchDirs. One provider's error fails the whole call:
+// the sweep that reads this deletes files, and takes no partial answer.
+func SessionScratchDirs() (map[string][]string, error) {
+	all := map[string][]string{}
+	for _, p := range All() {
+		if p.SessionScratchDirs == nil {
+			continue
+		}
+		dirs, err := p.SessionScratchDirs()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p.ID, err)
+		}
+		for path, workdirs := range dirs {
+			all[path] = append(all[path], workdirs...)
+		}
+	}
+	return all, nil
 }
 
 // Resolve maps a config provider id to its agent.Provider descriptor.

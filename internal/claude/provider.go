@@ -100,6 +100,10 @@ var Provider = agent.Provider{
 	// nothing but gitgc ever reclaims (gh #203).
 	SessionTempDir: SessionTempDir,
 
+	// The per-session scratch folders beside it, whose names do not say whose
+	// they are.
+	SessionScratchDirs: SessionScratchDirs,
+
 	// Claude Code's UserPromptSubmit hook fires once per submitted prompt,
 	// which is the receipt a PTY write cannot produce for itself. It is what
 	// lets a nudge be confirmed instead of assumed (mg-ebee).

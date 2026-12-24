@@ -4552,6 +4552,18 @@ pogo or the harness did not put there. These folders belong to no
 repository: they are listed whatever --repo says, and --force does NOT apply to
 them. Rescue what matters from a kept one, then delete it by hand.
 
+Claude Code also keeps one scratch folder per session, under
+${CLAUDE_CODE_TMPDIR:-/tmp}/claude-<uid>/s/<digits>. gc matches each folder to its
+session's transcript to learn whose it is. When that is a worker whose work item
+is done or archived and which is not running, gc removes from the folder every
+git checkout with no uncommitted or unpushed work and every build output
+directory labelled with a CACHEDIR.TAG, and then the folder itself if nothing is
+left. Loose files stay. A folder whose owner cannot be established, and a
+checkout that holds work or cannot be read (one made by any tool but git counts),
+are KEPT and reported. Folders of crew agents, of running workers and of sessions
+that are not a worker's are left alone. --repo and --force do not apply here
+either.
+
 It is the manual entry point to the same internal/gitgc logic pogod runs
 on startup and on a periodic ticker. Branches and worktrees of in-flight
 work items, of currently-running polecats, and anything that cannot be
@@ -4694,6 +4706,9 @@ parseable document while a human can still watch the scan move.`,
 				// Dead polecats' harness session temp dirs (gh #203); a dry
 				// run lists them like everything else.
 				SessionTempDirs: providers.SessionTempDirs,
+				// Finished workers' per-session scratch, which a path alone
+				// cannot attribute (mg-2fac8).
+				SessionScratchDirs: providers.SessionScratchDirs,
 			})
 			if err != nil {
 				cli.ExitWithError(jsonOutput, err.Error(), cli.ExitError)

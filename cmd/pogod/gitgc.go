@@ -158,6 +158,7 @@ func runGitGCSweep(reg *agent.Registry, cfg config.GitGCConfig, notify string) {
 		}
 	}
 	sweepAgentFolders(reg, agentsDir, tickets)
+	sweepSessionScratch(reg, polecatsDir, agentsDir, tickets)
 	// Persist whatever this sweep raised or cleared. The sweep runs on a ticker,
 	// long after startup's report() has flushed, so it has to flush its own.
 	conditions.flush()
@@ -197,6 +198,51 @@ func sweepAgentFolders(reg *agent.Registry, agentsDir string, tickets gitgc.Tick
 	}
 	for _, e := range res.Errors {
 		log.Printf("pogod: git GC %s error: %s", agentsDir, e)
+	}
+}
+
+// sweepSessionScratch cleans the per-session scratch folders finished workers
+// left behind. The folders are listed BEFORE the live set is read, so a worker
+// spawned meanwhile is either live or has a folder that is not in the list.
+func sweepSessionScratch(reg *agent.Registry, polecatsDir, agentsDir string, tickets gitgc.TicketIndex) {
+	const tag = "session scratch"
+	dirs, err := providers.SessionScratchDirs()
+	if err != nil {
+		log.Printf("pogod: git GC session scratch skipped — cannot list it: %v", err)
+		return
+	}
+	if len(dirs) == 0 {
+		return
+	}
+	live, err := livePolecatSet(reg)
+	if err != nil {
+		log.Printf("pogod: git GC session scratch skipped — cannot read polecat witness: %v", err)
+		return
+	}
+	homes, err := agent.HomeNames()
+	if err != nil {
+		log.Printf("pogod: git GC session scratch skipped — cannot tell which are standing agents: %v", err)
+		return
+	}
+	res, err := gitgc.SweepSessionScratch(gitgc.Options{
+		PolecatsDir:        polecatsDir,
+		AgentsDir:          agentsDir,
+		AgentHomes:         homes,
+		LivePolecats:       live,
+		Tickets:            tickets,
+		SessionScratchDirs: func() (map[string][]string, error) { return dirs, nil },
+		Logf:               gitGCLogf(tag),
+	})
+	if err != nil {
+		log.Printf("pogod: git GC sweep of session scratch failed: %v", err)
+		return
+	}
+	if len(res.ScratchRemoved) > 0 || len(res.ScratchKept) > 0 || len(res.Errors) > 0 {
+		log.Printf("pogod: git GC %s — removed %d, kept %d, %d folders in use, %d holding only loose files (%d bytes), %d errors",
+			tag, len(res.ScratchRemoved), len(res.ScratchKept), len(res.ScratchInUse), len(res.ScratchLoose), res.ScratchLooseBytes, len(res.Errors))
+	}
+	for _, e := range res.Errors {
+		log.Printf("pogod: git GC %s error: %s", tag, e)
 	}
 }
 

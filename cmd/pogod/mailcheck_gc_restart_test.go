@@ -22,6 +22,8 @@ func sandboxPogoHome(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("POGO_HOME", filepath.Join(home, ".pogo"))
+	// Else a GC sweep here covers the machine's real session scratch.
+	t.Setenv("CLAUDE_CODE_TMPDIR", filepath.Join(home, "tmp"))
 	if err := agent.InitPromptDirs(); err != nil {
 		t.Fatalf("InitPromptDirs: %v", err)
 	}

@@ -170,6 +170,8 @@ func (f *gcFixture) runGC(args ...string) (stdout, stderr string, code int) {
 		"HOME="+f.home,
 		"XDG_CONFIG_HOME="+filepath.Join(f.home, "xdg"),
 		"POGO_HOME="+f.pogoHome,
+		// Else --apply here sweeps the machine's real session scratch.
+		"CLAUDE_CODE_TMPDIR="+filepath.Join(f.home, "tmp"),
 		"PATH="+f.binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 	)
 	var outBuf, errBuf bytes.Buffer

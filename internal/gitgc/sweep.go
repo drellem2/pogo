@@ -72,6 +72,13 @@ type Options struct {
 	// PolecatsDir entry is already gone (gh #203). nil skips all of it — this
 	// package never names a harness's temp root itself.
 	SessionTempDirs func(workdir string) []string
+	// SessionScratchDirs, when set, lists the harness scratch folders that are
+	// named after a session instead of a workdir, with the working directories
+	// of the sessions each was made for (in practice
+	// providers.SessionScratchDirs). See sweepSessionScratch, which also needs
+	// PolecatsDir, AgentsDir and AgentHomes to tell whose they are. nil skips
+	// the phase.
+	SessionScratchDirs func() (map[string][]string, error)
 	// DryRun reports what would be done without deleting anything.
 	DryRun bool
 	// Force reclaims worktrees holding uncommitted work. Off by default: a
@@ -172,8 +179,20 @@ type Result struct {
 	AgentDirsRemoved    []AgentDirAction
 	AgentDirsKept       []AgentDirAction
 	AgentDirsNotWorkers []string
-	PruneOutput         string
-	Errors              []string
+	// ScratchRemoved lists what was removed (or, in a dry run, would be) from
+	// finished workers' session scratch folders: a checkout, a build output
+	// directory, or a whole folder. ScratchKept lists what someone may have to
+	// act on: a folder whose owner is unknown, or a checkout with unsaved work.
+	// ScratchInUse lists the folders of owners that are not finished workers,
+	// and ScratchLoose those left holding only loose files, which come to
+	// ScratchLooseBytes.
+	ScratchRemoved    []ScratchAction
+	ScratchKept       []ScratchAction
+	ScratchInUse      []ScratchAction
+	ScratchLoose      []ScratchAction
+	ScratchLooseBytes int64
+	PruneOutput       string
+	Errors            []string
 }
 
 // Sweep runs one GC pass over opts.Repo:
@@ -191,6 +210,9 @@ type Result struct {
 //
 // When Options.AgentsDir is set, folders left there by finished --no-worktree
 // polecats are reclaimed last (drellem2/pogo#315).
+//
+// When Options.SessionScratchDirs is set, finished workers' session scratch
+// folders are cleaned after that (mg-2fac8).
 //
 // Worktrees are handled before branches so that removing a worktree frees
 // its branch for deletion in the same pass. Sweep is conservative: an
@@ -461,6 +483,7 @@ func Sweep(opts Options) (Result, error) {
 
 	// --- Phase 3: finished --no-worktree polecats' folders ---------------
 	sweepAgentDirs(opts, tickets, &res)
+	sweepSessionScratch(opts, tickets, &res)
 
 	return res, nil
 }
@@ -690,6 +713,11 @@ func (r Result) Summary() string {
 		fmt.Fprintf(&b, "  --no-worktree folders: %s %d, kept %d\n", verb, len(r.AgentDirsRemoved), len(r.AgentDirsKept))
 	}
 
+	if len(r.ScratchRemoved)+len(r.ScratchKept)+len(r.ScratchInUse)+len(r.ScratchLoose) > 0 {
+		fmt.Fprintf(&b, "  session scratch: %s %d, kept %d; %d folder(s) in use, %d holding only loose files (%.1f MB)\n",
+			verb, len(r.ScratchRemoved), len(r.ScratchKept), len(r.ScratchInUse), len(r.ScratchLoose), float64(r.ScratchLooseBytes)/1e6)
+	}
+
 	if len(r.WorktreesRemoved) > 0 {
 		fmt.Fprintf(&b, "  worktrees %s:\n", verb)
 		for _, w := range sortedWorktrees(r.WorktreesRemoved) {
@@ -726,6 +754,18 @@ func (r Result) Summary() string {
 	if len(r.SessionTempRemoved) > 0 {
 		fmt.Fprintf(&b, "  session temp dirs %s:\n", verb)
 		for _, s := range r.SessionTempRemoved {
+			fmt.Fprintf(&b, "    %s\n", s.String())
+		}
+	}
+	if len(r.ScratchRemoved) > 0 {
+		fmt.Fprintf(&b, "  session scratch %s:\n", verb)
+		for _, s := range r.ScratchRemoved {
+			fmt.Fprintf(&b, "    %s\n", s.String())
+		}
+	}
+	if len(r.ScratchKept) > 0 {
+		fmt.Fprintf(&b, "  session scratch kept:\n")
+		for _, s := range r.ScratchKept {
 			fmt.Fprintf(&b, "    %s\n", s.String())
 		}
 	}

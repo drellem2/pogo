@@ -226,6 +226,18 @@ type Provider struct {
 	// wrong ones. nil means "this harness has no per-workdir temp dir".
 	SessionTempDir func(workdir string) string
 
+	// SessionScratchDirs lists the scratch folders this harness keeps per
+	// SESSION rather than per workdir (Claude Code's
+	// /tmp/claude-<uid>/s/<digits>), as absolute path -> the working
+	// directories of the sessions the folder was made for. Such a path cannot
+	// be constructed from a workdir, so these are discovered, and the provider
+	// must say only what the harness's own records establish: an empty value
+	// means "owner unknown", which internal/gitgc keeps and reports.
+	//
+	// An error means the list cannot be trusted and nothing is swept. nil means
+	// "this harness has no per-session scratch folders".
+	SessionScratchDirs func() (map[string][]string, error)
+
 	// SubmitReceiptHook installs this harness's prompt-submission hook into an
 	// agent's working directory. dir is that directory; hookCommand is the
 	// command line the harness should run on every submitted prompt (pogod

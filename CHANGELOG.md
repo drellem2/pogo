@@ -31,6 +31,20 @@ is the curated, human-readable summary kept in sync at each release cut.
   **pogod does this on its own after the upgrade**; run `pogo gc` first to see
   the list, or set `[gitgc] enabled = false`.
 
+- **`pogo gc` and pogod's sweep clean finished workers' per-session scratch
+  folders (mg-2fac8).** Claude Code keeps one per session, in
+  `/tmp/claude-<uid>/s/<digits>`, and nothing removed them: a single worker left
+  3.3 GB there, a full checkout with its build output. The digits do not say
+  whose the folder is, so gc derives them from each session's id and has the
+  session's transcript confirm the owner. For a worker whose item is done or
+  archived and which is not running, it removes git checkouts with no uncommitted
+  or unpushed work, build output labelled with a `CACHEDIR.TAG`, and the folder
+  if nothing is left. Loose files stay. A folder with no known owner, and a
+  checkout that holds work or that git cannot read, are kept and reported. Crew
+  agents' folders are never touched, and `--force` does not apply.
+  **pogod does this on its own after the upgrade**; run `pogo gc` first to see
+  the list, or set `[gitgc] enabled = false`.
+
 ## [0.14.0] - 2026-12-12
 
 ### Added
