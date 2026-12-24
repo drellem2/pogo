@@ -128,7 +128,18 @@ EOF
 
     cat > "$STUBS/sysctl" <<'EOF'
 #!/usr/bin/env bash
-[ "$*" = "-n vm.swapusage" ] && echo "total = 5120.00M  used = 3737.56M  free = 1382.44M  (encrypted)"
+[ "$*" = "-n vm.swapusage" ] && cat "$WORK_DIR/swap"
+EOF
+    echo "total = 5120.00M  used = 3737.56M  free = 1382.44M  (encrypted)" > "$WORK/swap"
+
+    # top answers only the exact question the script should ask, in top's layout:
+    # a header block, then the row. $WORK/top holds "MEM CMPRS"; absent = fails.
+    cat > "$STUBS/top" <<'EOF'
+#!/usr/bin/env bash
+echo "top $*" >> "$WORK_DIR/calls.log"
+[ "$*" = "-l 1 -pid 88395 -stats pid,command,mem,cmprs" ] && [ -s "$WORK_DIR/top" ] || { echo "top: nope" >&2; exit 1; }
+printf 'Processes: 443 total\nPhysMem: 31G used (8824M wired, 14G compressor), 213M unused.\n\n'
+printf 'PID    COMMAND   MEM CMPRS\n88395  fseventsd %s\n' "$(cat "$WORK_DIR/top")"
 EOF
 
     cat > "$STUBS/go" <<'EOF'
@@ -632,7 +643,7 @@ echo $((2 * GB)) > "$WORK/trim_frees"
 run
 [ "$RC" -eq 4 ] && pass "exits 4 only after the trim has done what it can" || fail "expected 4, got $RC: $OUT"
 gc_has 00/old1-a && fail "reached CANNOT HELP without trimming" || pass "trimmed before the verdict"
-grep -q "Build-cache trim (mg-925f7) on this fire: removed 3 entries" "$WORK/mail.log" && pass "the alert says what the trim did" || fail "the alert does not say what the build-cache trim did"
+grep -q "Go build-cache trim on this fire: removed 3 entries" "$WORK/mail.log" && pass "the alert says what the trim did" || fail "the alert does not say what the build-cache trim did"
 grep -q "7.0G -> 9.0G" "$WORK/mail.log" && pass "the alert quotes the trim's measured free-space change" || fail "no before/after free figure in the alert"
 cleanup
 
@@ -650,7 +661,7 @@ run
 gc_has 00/old1-a && fail "a running build deferred the age trim" || pass "trimmed the >24h entries while a build was running"
 gc_has ab/new-a && pass "kept the entry a build used an hour ago, build or no build" || fail "deleted today's working set under a running build"
 case "$OUT" in *"build-cache trim DEFERRED"*) fail "the trim still logs DEFERRED: $OUT" ;; *) pass "the trim does not log DEFERRED" ;; esac
-grep -q "Build-cache trim (mg-925f7) on this fire: removed 3 entries" "$WORK/mail.log" && pass "the alert says what the trim did" || fail "the trim result did not reach the alert"
+grep -q "Go build-cache trim on this fire: removed 3 entries" "$WORK/mail.log" && pass "the alert says what the trim did" || fail "the trim result did not reach the alert"
 cleanup
 
 echo "-- 12b2. ...while the module-cache reclaim STILL defers for that build --"
@@ -777,12 +788,12 @@ for spec in "Go build cache  $WORK/gocache|12.0G" "polecat worktrees  $WORK/pogo
 done
 grep -qF "20.0G  Claude scratch root  $WORK/claude" "$WORK/mail.log" && grep -q "polecat worktrees" "$WORK/mail.log" && pass "the rows travel into the mail" || fail "the mail does not carry the live rows"
 # 12 + 15 + 3 + 20 + 9 + 0.66 = 59.66G; the breakdown rows are not double-counted.
-grep -q "These rows sum to 59.7G of the 453.0G used; the other 393.3G is NOT attributed here" "$WORK/mail.log" \
+grep -q "The path rows sum to 59.7G of the 453.0G used; the other 393.3G is NOT attributed here" "$WORK/mail.log" \
     && pass "states the sum, the used figure and the unattributed rest (breakdown rows not double-counted)" \
     || fail "no sum/unattributed line: $(grep 'rows sum' "$WORK/mail.log")"
 grep -q "NOT an account of the volume" "$WORK/mail.log" && pass "says the list is not an account of the volume" || fail "the list reads as a full account"
 grep -q "/System/Volumes/VM" "$WORK/mail.log" && pass "names swap on the VM volume as invisible to this du" || fail "does not mention the VM volume"
-grep -q "Swap now (sysctl vm.swapusage): total = 5120.00M" "$WORK/mail.log" && pass "quotes sysctl vm.swapusage" || fail "no swap reading"
+grep -qF "3.6G  swap (memory written to disk)" "$WORK/mail.log" && pass "swap is a row, read from sysctl vm.swapusage" || fail "no swap row"
 grep -q "2026-08-12\|Library 73G" "$WORK/mail.log" && fail "still mails the hardcoded August list" || pass "the August list is gone from the mail"
 case "$OUT" in *"Library 73G"*) fail "still logs the hardcoded August list" ;; *) pass "the August list is gone from the log" ;; esac
 [ "$(grep -c "^du -sk $WORK/claude" "$WORK/calls.log")" -eq 1 ] && pass "each path is measured once per fire, though the log and the mail both print it" || fail "measured the same path $(grep -c "^du -sk $WORK/claude" "$WORK/calls.log") times"
@@ -841,9 +852,9 @@ echo $((1 * GB)) > "$WORK/cache"
 run
 [ "$RC" -eq 4 ] && pass "the fire reaches its verdict" || fail "expected 4, got $RC: $OUT"
 grep -qF "2.0G  agent folders  $WORK/pogo/agents" "$WORK/mail.log" && pass "the mail has the agents row with its size" || fail "no agents row of 2.0G in the mail"
-grep -qF "16.0G  Docker Desktop disk file  $WORK/Docker.raw" "$WORK/mail.log" && pass "the mail has the Docker row with its size" || fail "no Docker row of 16.0G in the mail"
+grep -qF "16.0G  Docker Desktop's disk file  $WORK/Docker.raw" "$WORK/mail.log" && pass "the mail has the Docker row with its size" || fail "no Docker row of 16.0G in the mail"
 # 1 + 2 + 16: each new row is in the sum exactly once.
-grep -q "These rows sum to 19.0G of the 453.0G used" "$WORK/mail.log" && pass "each row is in the sum once" || fail "wrong sum: $(grep 'rows sum' "$WORK/mail.log")"
+grep -q "The path rows sum to 19.0G of the 453.0G used" "$WORK/mail.log" && pass "each row is in the sum once" || fail "wrong sum: $(grep 'rows sum' "$WORK/mail.log")"
 cleanup
 
 echo "-- 13d. no Docker on the box: the row reads absent and nothing fails --"
@@ -853,8 +864,8 @@ echo $((460 * GB)) > "$WORK/total"
 echo $((1 * GB)) > "$WORK/cache"
 run
 [ "$RC" -eq 4 ] && pass "the fire reaches the same verdict without Docker" || fail "expected 4, got $RC: $OUT"
-row "Docker Desktop disk file  $WORK/Docker.raw" "absent" && pass "the Docker row reads absent" || fail "no absent Docker row: $OUT"
-grep -q "These rows sum to 1.0G of the 453.0G used" "$WORK/mail.log" && pass "absent adds nothing, and is not counted as unmeasured" || fail "wrong sum: $(grep 'rows sum' "$WORK/mail.log")"
+row "Docker Desktop's disk file  $WORK/Docker.raw" "absent" && pass "the Docker row reads absent" || fail "no absent Docker row: $OUT"
+grep -q "The path rows sum to 1.0G of the 453.0G used" "$WORK/mail.log" && pass "absent adds nothing, and is not counted as unmeasured" || fail "wrong sum: $(grep 'rows sum' "$WORK/mail.log")"
 cleanup
 
 echo "-- 13e. a sparse Docker file shows its allocated size, read by the real du --"
@@ -870,8 +881,99 @@ echo $((7 * GB)) > "$WORK/free"
 echo $((460 * GB)) > "$WORK/total"
 echo $((1 * GB)) > "$WORK/cache"
 run
-row "Docker Desktop disk file  $WORK/Docker.raw" "$((ALLOC_KB / 1024))M  Docker" && pass "the row carries the allocated size" || fail "the Docker row is not $((ALLOC_KB / 1024))M: $(printf '%s\n' "$OUT" | grep Docker)"
-row "Docker Desktop disk file  $WORK/Docker.raw" "2.0G" && fail "the row carries the apparent size" || pass "the row does not carry the apparent size"
+row "Docker Desktop's disk file  $WORK/Docker.raw" "$((ALLOC_KB / 1024))M  Docker" && pass "the row carries the allocated size" || fail "the Docker row is not $((ALLOC_KB / 1024))M: $(printf '%s\n' "$OUT" | grep Docker)"
+row "Docker Desktop's disk file  $WORK/Docker.raw" "2.0G" && fail "the row carries the apparent size" || pass "the row does not carry the apparent size"
+cleanup
+
+# ---------------------------------------------------------------------------
+# 13f. SIZE DECIDES THE ORDER AND THE SUBJECT (mg-1251f)
+# ---------------------------------------------------------------------------
+# On 2026-12-24 the mail opened with 5G of Go caches and left 14.4G of swap to a
+# footnote. mail_line TEXT is the line TEXT is on in the mail, 0 if absent.
+mail_line() { grep -nF -- "$1" "$WORK/mail.log" | head -1 | cut -d: -f1 | grep . || echo 0; }
+subject() { grep -o -- '--subject=.*' "$WORK/mail.log" | head -1 | sed 's/^--subject=//; s/ --body-file -$//'; }
+swap_world() { # SWAP_USED TOP_ROW
+    fixture
+    du_map "$WORK/gocache" $((2 * GB))
+    echo $((7 * GB)) > "$WORK/free"
+    echo $((460 * GB)) > "$WORK/total"
+    echo $((3 * GB)) > "$WORK/cache"
+    echo "total = 17408.00M  used = $1  free = 1004.50M  (encrypted)" > "$WORK/swap"
+    echo 88395 > "$WORK/pgrep.fseventsd"
+    [ -n "$2" ] && echo "$2" > "$WORK/top"
+}
+
+echo "-- 13f. large swap and large fseventsd come first, and the subject names swap --"
+swap_world 15360.00M "34G 30G"
+run
+[ "$RC" -eq 4 ] && pass "the verdict is unchanged (4)" || fail "expected 4, got $RC: $OUT"
+SW="$(mail_line "15.0G  swap (memory written to disk)")"
+FS="$(mail_line "34.0G      memory held by fseventsd")"
+MC="$(mail_line "3.0G  Go module cache")"
+BC="$(mail_line "2.0G  Go build cache")"
+[ "$SW" -gt 0 ] && [ "$SW" -lt "$FS" ] && [ "$FS" -lt "$MC" ] && [ "$MC" -lt "$BC" ] \
+    && pass "order: swap, fseventsd (MEM, not CMPRS), then the Go rows by size" || fail "order is swap=$SW fseventsd=$FS mod=$MC build=$BC: $(cat "$WORK/mail.log")"
+case "$(subject)" in "disk low on "*": 15G is swap") pass "subject: $(subject)" ;; *) fail "the subject does not name swap: $(subject)" ;; esac
+grep -q "macOS file-change service.*sudo killall fseventsd.*macOS restarts it" "$WORK/mail.log" && pass "says what fseventsd is and how to free the memory" || fail "no plain-words fseventsd note"
+grep -q "The path rows sum to 5.0G of" "$WORK/mail.log" && grep -q "Swap is not in that sum" "$WORK/mail.log" && pass "swap and fseventsd are outside the sum, and the mail says so of swap" || fail "wrong sum: $(grep 'rows sum' "$WORK/mail.log")"
+grep -qE "mg-[0-9a-f]{4}|pogo#[0-9]" "$WORK/mail.log" && fail "a ticket id is in the mail: $(grep -E 'mg-[0-9a-f]{4}|pogo#[0-9]' "$WORK/mail.log")" || pass "no ticket id in the mail"
+cleanup
+
+echo "-- 13g. control: small swap adds no fseventsd row and is not in the subject --"
+swap_world 3737.56M "34G 30G"
+run
+grep -q "fseventsd" "$WORK/mail.log" && fail "an fseventsd row with swap under its floor" || pass "no fseventsd row"
+called top && fail "paid for top with swap under its floor" || pass "did not run top"
+case "$(subject)" in "") fail "no mail was sent" ;; *swap* | *Go* | *:*) fail "the subject names a cause that is under its floor: $(subject)" ;; *) pass "subject: $(subject)" ;; esac
+[ "$(mail_line "3.6G  swap")" -gt 0 ] && [ "$(mail_line "3.6G  swap")" -lt "$(mail_line "3.0G  Go module cache")" ] && pass "swap is still a row, in its place by size" || fail "the small swap row is missing or misplaced"
+run POGO_RECLAIM_SWAP_FLOOR_GB=3 POGO_RECLAIM_ALERT_COOLDOWN=0
+grep -q "34.0G      memory held by fseventsd" "$WORK/mail.log" && pass "POGO_RECLAIM_SWAP_FLOOR_GB moves the floor" || fail "the swap floor is not configurable"
+cleanup
+
+echo "-- 13h. a small fseventsd gets a row and no advice --"
+swap_world 15360.00M "512M+ 30M"
+run
+grep -q "512M      memory held by fseventsd" "$WORK/mail.log" && pass "the row is there, top's trailing + and all" || fail "no 512M fseventsd row"
+grep -q "killall" "$WORK/mail.log" && fail "suggests killing a small fseventsd" || pass "no killall advice"
+cleanup
+
+echo "-- 13i. unreadable top or swap prints not measured, never 0 --"
+for how in "top fails" "no fseventsd process" "top hangs"; do
+    swap_world 15360.00M ""
+    [ "$how" = "no fseventsd process" ] && rm -f "$WORK/pgrep.fseventsd"
+    [ "$how" = "top hangs" ] && printf '#!/usr/bin/env bash\nexec sleep 120\n' > "$STUBS/top"
+    run POGO_RECLAIM_DU_TIMEOUT_SEC=5
+    grep -qE "not measured +memory held by fseventsd" "$WORK/mail.log" && pass "$how: not measured" || fail "$how: $(grep fseventsd "$WORK/mail.log")"
+    grep -q "killall" "$WORK/mail.log" && fail "$how: advises on a size nobody read" || pass "$how: no advice"
+    cleanup
+done
+for reading in "" "garbage" "total = 1.00M  used = ?  free = 1.00M"; do
+    swap_world 1.00M "34G 30G"
+    echo "$reading" > "$WORK/swap"
+    run
+    grep -qE "not measured +swap" "$WORK/mail.log" && pass "swap reading '$reading': not measured" || fail "swap reading '$reading': $(grep swap "$WORK/mail.log")"
+    case "$(subject)" in "" | *swap*) fail "subject after an unread swap: '$(subject)'" ;; *) pass "the subject does not name swap" ;; esac
+    cleanup
+done
+
+echo "-- 13j. the subject names the largest thing, whatever it is --"
+swap_world 15360.00M "34G 30G"
+mkdir -p "$WORK/pogo/polecats"
+du_map "$WORK/pogo/polecats" $((40 * GB))
+run
+case "$(subject)" in *": 40G is polecat worktrees") pass "subject: $(subject)" ;; *) fail "expected polecat worktrees: $(subject)" ;; esac
+[ "$(mail_line "40.0G  polecat worktrees")" -lt "$(mail_line "15.0G  swap")" ] && pass "and it is above swap" || fail "polecat worktrees are not above swap"
+cleanup
+
+echo "-- 13k. after a module-cache reclaim the report measures what is left --"
+swap_world 15360.00M "34G 30G"
+echo $((30 * GB)) > "$WORK/cache"
+echo $((1 * GB)) > "$WORK/clean_frees"
+run
+[ "$RC" -eq 0 ] && called "go clean -modcache" && pass "control: the reclaim ran" || fail "no reclaim, rc $RC"
+case "$(subject)" in "disk still low on "*": 15G is swap") pass "subject: $(subject)" ;; *) fail "the subject names the cache that was just deleted, or no cause: $(subject)" ;; esac
+grep -q "30.0G  Go module cache" "$WORK/mail.log" && fail "reports the deleted cache at its old size" || pass "the deleted cache is not reported at its old size"
+grep -qE "mg-[0-9a-f]{4}|pogo#[0-9]" "$WORK/mail.log" && fail "a ticket id is in the mail" || pass "no ticket id in this mail either"
 cleanup
 
 # ---------------------------------------------------------------------------

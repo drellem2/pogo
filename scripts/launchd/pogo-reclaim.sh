@@ -271,6 +271,19 @@ DRY_RUN="${POGO_RECLAIM_DRY_RUN:-0}"
 BUILDCACHE_AGE_HOURS="${POGO_RECLAIM_BUILDCACHE_AGE_HOURS:-24}"
 BUILDCACHE_CAP_GB="${POGO_RECLAIM_BUILDCACHE_CAP_GB:-40}"
 DU_TIMEOUT_SEC="${POGO_RECLAIM_DU_TIMEOUT_SEC:-60}"
+#
+# What the report and the mail subject say about size (mg-1251f). None of these
+# changes what is deleted or when the mail is sent.
+#
+#   SWAP_FLOOR_GB=8          Swap used over this adds the fseventsd row and lets
+#                            swap be named in the subject.
+#   FSEVENTSD_FLOOR_GB=8     fseventsd memory over this adds the plain-words
+#                            note on what it is and how to free it.
+#   CAUSE_FLOOR_GB=8         A measured path must be over this to be named in
+#                            the subject.
+SWAP_FLOOR_GB="${POGO_RECLAIM_SWAP_FLOOR_GB:-8}"
+FSEVENTSD_FLOOR_GB="${POGO_RECLAIM_FSEVENTSD_FLOOR_GB:-8}"
+CAUSE_FLOOR_GB="${POGO_RECLAIM_CAUSE_FLOOR_GB:-8}"
 case "$BUILDCACHE_AGE_HOURS" in '' | *[!0-9]*) BUILDCACHE_AGE_HOURS=24 ;; esac
 [ "$BUILDCACHE_AGE_HOURS" -lt 2 ] && BUILDCACHE_AGE_HOURS=2
 case "$DU_TIMEOUT_SEC" in '' | *[!0-9]* | 0) DU_TIMEOUT_SEC=60 ;; esac
@@ -328,13 +341,35 @@ df_field() {
     df -Pk "$path" 2>/dev/null | awk -v c="$col" 'NR == 2 { print $c }'
 }
 
+# bounded CMD ARG... runs CMD under the DU_TIMEOUT_SEC bound; 142 = it ran out.
+#
+# The bound is perl's alarm(), which survives exec: macOS ships no `timeout`,
+# and a background watchdog leaves a `sleep` behind every time the command wins
+# the race. SIGALRM's default action kills it; the shell sees 128+14 = 142.
+bounded() {
+    if command -v perl >/dev/null 2>&1; then
+        perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$DU_TIMEOUT_SEC" "$@" 2>/dev/null
+    else
+        "$@" 2>/dev/null
+    fi
+}
+
+# kb_from_size prints the KB in a size as `sysctl vm.swapusage` or `top` writes
+# it (3737.56M, 34G, 512K, 0B, and top's trailing + or -). Anything else prints
+# nothing and returns 1, so an unreadable size cannot pass for 0.
+kb_from_size() {
+    printf '%s\n' "$1" | awk '
+        /^[0-9]+(\.[0-9]+)?[BKMGT][+-]?$/ {
+            n = $0 + 0; sub(/[+-]$/, ""); u = substr($0, length($0))
+            m = u == "T" ? 1073741824 : u == "G" ? 1048576 : u == "M" ? 1024 : u == "K" ? 1 : 1 / 1024
+            printf "%d", n * m; ok = 1
+        }
+        END { exit !ok }'
+}
+
 # bounded_du PATH... prints the total KB of PATHs, with the whole `du` bounded
 # by DU_TIMEOUT_SEC (mg-925f7). Returns 0 with a number, 2 if the bound ran out,
 # 1 if no number came back.
-#
-# The bound is perl's alarm(), which survives exec: macOS ships no `timeout`,
-# and a background watchdog leaves a `sleep` behind every time the du wins the
-# race. SIGALRM's default action kills the du; the shell sees 128+14 = 142.
 #
 # A du that exits non-zero but still printed a total (an unreadable entry
 # somewhere in a polecat's tree) is a reading of what it could read and is
@@ -342,11 +377,7 @@ df_field() {
 # missing row.
 bounded_du() {
     local out rc
-    if command -v perl >/dev/null 2>&1; then
-        out="$(perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$DU_TIMEOUT_SEC" du -sk "$@" 2>/dev/null)"
-    else
-        out="$(du -sk "$@" 2>/dev/null)"
-    fi
+    out="$(bounded du -sk "$@")"
     rc=$?
     [ "$rc" -eq 142 ] && return 2
     out="$(printf '%s\n' "$out" | awk '$1 ~ /^[0-9]+$/ { s += $1; n++ } END { if (n) printf "%d", s }')"
@@ -366,8 +397,9 @@ bounded_du() {
 # that the rest is unattributed. On 2026-11-05 the largest grower on this box
 # was swap in /System/Volumes/VM (pogo#258): APFS volumes share a container, so
 # swap takes free space from the Data volume while appearing in no `du` of it.
-# The report says so and quotes `sysctl vm.swapusage`, rather than letting a
-# per-path list imply it explains where the space went.
+# So swap is a row of its own, from `sysctl vm.swapusage`, sorted by size among
+# the paths and kept out of their sum (mg-1251f). It used to be a footnote under
+# a list that opened with the Go caches, and the mail read as being about them.
 #
 # Computed lazily and once per fire: only the low-disk paths pay for it.
 POGO_DIR="${POGO_HOME:-$HOME/.pogo}"
@@ -378,16 +410,39 @@ CLAUDE_TMP="${POGO_RECLAIM_CLAUDE_TMP:-/private/tmp/claude-$(id -u 2>/dev/null)}
 # it has allocated, which is what it takes from the volume. Its apparent size
 # (`ls -l`, `stat`) is the disk's configured limit, so never report that.
 DOCKER_RAW="${POGO_RECLAIM_DOCKER_RAW:-$HOME/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw}"
-CONSUMER_REPORT=""
+CONSUMER_ROWS=""
+CONSUMER_ROW_KEY=0
 CONSUMER_SUM_KB=0
 CONSUMER_UNMEASURED=0
+CAUSE_KB=0
+CAUSE_NAME=""
+FSEVENTSD_NOTE=""
+
+# add_row KEY INDENT CELL LABEL stores one row for consumer_report to print,
+# largest KEY (KB) first. KEY -1 is an unmeasured row and -2 an absent path:
+# both print after every measured one. An INDENT=1 row takes the KEY of the row
+# above it, so the (stable) sort keeps it there.
+add_row() {
+    local pad=""
+    if [ "$2" = 0 ]; then CONSUMER_ROW_KEY="$1"; else pad="    "; fi
+    CONSUMER_ROWS="$CONSUMER_ROWS$CONSUMER_ROW_KEY"$'\t'"$(printf '  %8s  %s%s' "$3" "$pad" "$4")"$'\n'
+}
+
+# note_cause KB FLOOR_GB NAME keeps the largest thing over its floor, which is
+# what the mail's subject names.
+note_cause() {
+    if [ "$1" -gt "$(kb_from_gb "$2")" ] && [ "$1" -gt "$CAUSE_KB" ]; then
+        CAUSE_KB="$1"
+        CAUSE_NAME="$3"
+    fi
+}
 
 # consumer_row LABEL INDENT PATH... appends one row. Nonexistent PATHs are
 # dropped (an unmatched glob arrives as its own literal text); none left reads
 # "absent". INDENT=1 marks a breakdown of the row above it, which is not added
 # to the sum, so a nested path is never counted twice.
 consumer_row() {
-    local label="$1" indent="$2" kb rc cell p n=0
+    local label="$1" indent="$2" kb rc cell key=-1 p n=0
     shift 2
     local paths=()
     for p in "$@"; do
@@ -395,13 +450,18 @@ consumer_row() {
     done
     if [ "$n" -eq 0 ]; then
         cell="absent"
+        key=-2
     else
         kb="$(bounded_du "${paths[@]}")"
         rc=$?
         case "$rc" in
             0)
                 cell="$(human_kb "$kb")"
-                [ "$indent" = 0 ] && CONSUMER_SUM_KB=$((CONSUMER_SUM_KB + kb))
+                key="$kb"
+                if [ "$indent" = 0 ]; then
+                    CONSUMER_SUM_KB=$((CONSUMER_SUM_KB + kb))
+                    note_cause "$kb" "$CAUSE_FLOOR_GB" "${label%%  *}"
+                fi
                 ;;
             2)
                 cell="TIMED OUT after ${DU_TIMEOUT_SEC}s — size unknown"
@@ -414,11 +474,42 @@ consumer_row() {
         esac
     fi
     # Size first, so a long path cannot push the number out of its column.
-    if [ "$indent" = 0 ]; then
-        CONSUMER_REPORT="$CONSUMER_REPORT$(printf '  %8s  %s' "$cell" "$label")"$'\n'
-    else
-        CONSUMER_REPORT="$CONSUMER_REPORT$(printf '  %8s      %s' "$cell" "$label")"$'\n'
+    add_row "$key" "$indent" "$cell" "$label"
+}
+
+# swap_rows adds the swap row and, when swap is over its floor, fseventsd's
+# memory under it. A size that cannot be read says "not measured": 0 would tell
+# the reader swap is not the problem.
+#
+# fseventsd's size is top's MEM column, not `ps` rss: rss leaves out what is
+# compressed or swapped (13G against top's 34G, 2026-12-24). It is memory and
+# may be the same bytes as the swap above it, so it is never summed or named as
+# the cause. What makes it grow is not known (pogo#258); the mail does not guess.
+swap_rows() {
+    local label="swap (memory written to disk)" kb pid
+    kb="$(kb_from_size "$(LC_ALL=C sysctl -n vm.swapusage 2>/dev/null | sed -n 's/.*used = *\([^ ]*\).*/\1/p')")"
+    if [ -z "$kb" ]; then
+        add_row -1 0 "not measured" "$label"
+        return 0
     fi
+    add_row "$kb" 0 "$(human_kb "$kb")" "$label"
+    note_cause "$kb" "$SWAP_FLOOR_GB" "swap"
+    [ "$kb" -gt "$(kb_from_gb "$SWAP_FLOOR_GB")" ] || return 0
+
+    label="memory held by fseventsd (may be part of the swap above)"
+    kb=""
+    # -a for the reason builds_in_flight gives.
+    pid="$(pgrep -ax fseventsd 2>/dev/null | head -1)"
+    [ -n "$pid" ] && kb="$(kb_from_size "$(bounded top -l 1 -pid "$pid" -stats pid,command,mem,cmprs |
+        awk -v p="$pid" '$1 == p { print $(NF - 1); exit }')")"
+    if [ -z "$kb" ]; then
+        add_row -1 1 "not measured" "$label"
+        return 0
+    fi
+    add_row "$kb" 1 "$(human_kb "$kb")" "$label"
+    [ "$kb" -gt "$(kb_from_gb "$FSEVENTSD_FLOOR_GB")" ] &&
+        FSEVENTSD_NOTE="fseventsd is the macOS file-change service, and it holds $(human_kb "$kb") of memory. \`sudo killall fseventsd\` frees that memory; macOS restarts it."
+    return 0
 }
 
 # measure_consumers takes the rows, once per fire. It must run in the MAIN
@@ -430,22 +521,21 @@ measure_consumers() {
     local t
     if [ "$CONSUMERS_MEASURED" = 0 ]; then
         CONSUMERS_MEASURED=1
-        CONSUMER_REPORT=""
-        CONSUMER_SUM_KB=0
-        CONSUMER_UNMEASURED=0
+        swap_rows
         consumer_row "Go build cache  ${GOCACHE_DIR:-<unknown>}" 0 ${GOCACHE_DIR:+"$GOCACHE_DIR"}
         if [ -n "$MODCACHE_KB_KNOWN" ]; then
             # Step 2 already walked it, under the same bound; walking it again
             # would double the one cost this report most needs to keep down.
-            CONSUMER_REPORT="$CONSUMER_REPORT$(printf '  %8s  %s' "$(human_kb "$MODCACHE_KB_KNOWN")" "Go module cache  $MODCACHE")"$'\n'
+            add_row "$MODCACHE_KB_KNOWN" 0 "$(human_kb "$MODCACHE_KB_KNOWN")" "Go module cache  $MODCACHE"
             CONSUMER_SUM_KB=$((CONSUMER_SUM_KB + MODCACHE_KB_KNOWN))
+            note_cause "$MODCACHE_KB_KNOWN" "$CAUSE_FLOOR_GB" "Go module cache"
         else
             consumer_row "Go module cache  $MODCACHE" 0 "$MODCACHE"
         fi
         consumer_row "polecat worktrees  $POGO_DIR/polecats" 0 "$POGO_DIR/polecats"
         consumer_row "refinery  $POGO_DIR/refinery" 0 "$POGO_DIR/refinery"
         consumer_row "agent folders  $POGO_DIR/agents" 0 "$POGO_DIR/agents"
-        consumer_row "Docker Desktop disk file  $DOCKER_RAW" 0 "$DOCKER_RAW"
+        consumer_row "Docker Desktop's disk file  $DOCKER_RAW" 0 "$DOCKER_RAW"
         consumer_row "Claude scratch root  $CLAUDE_TMP" 0 "$CLAUDE_TMP"
         consumer_row "~/.cache  $HOME/.cache" 0 "$HOME/.cache"
         if [ -n "$REPORT_TMPDIR" ]; then
@@ -460,32 +550,33 @@ measure_consumers() {
     fi
 }
 
-# consumer_report USED_KB prints the rows measure_consumers took. USED_KB is
-# the volume's used figure from this fire's df, so the unattributed remainder
-# is this fire's too.
+# consumer_report USED_KB prints the rows measure_consumers took, largest first.
+# USED_KB is the volume's used figure from this fire's df, so the unattributed
+# remainder is this fire's too.
 consumer_report() {
-    local used_kb="$1" swap rest
-    printf 'Measured on this fire (du -sk, each bounded at %ss):\n' "$DU_TIMEOUT_SEC"
-    printf '%s' "$CONSUMER_REPORT"
+    local used_kb="$1" rest
+    printf 'Measured on this fire, largest first (each path by du -sk, bounded at %ss):\n' "$DU_TIMEOUT_SEC"
+    printf '%s' "$CONSUMER_ROWS" | sort -s -t "$(printf '\t')" -k1,1nr | cut -f2-
+    [ -n "$FSEVENTSD_NOTE" ] && printf '%s\n' "$FSEVENTSD_NOTE"
     rest=$((used_kb - CONSUMER_SUM_KB))
     [ "$rest" -lt 0 ] && rest=0
     if [ "$CONSUMER_UNMEASURED" -gt 0 ]; then
-        printf 'These rows sum to at least %s of the %s used (%s row(s) could not be measured).\n' \
+        printf 'The path rows sum to at least %s of the %s used (%s row(s) could not be measured).\n' \
             "$(human_kb "$CONSUMER_SUM_KB")" "$(human_kb "$used_kb")" "$CONSUMER_UNMEASURED"
     else
-        printf 'These rows sum to %s of the %s used; the other %s is NOT attributed here.\n' \
+        printf 'The path rows sum to %s of the %s used; the other %s is NOT attributed here.\n' \
             "$(human_kb "$CONSUMER_SUM_KB")" "$(human_kb "$used_kb")" "$(human_kb "$rest")"
     fi
+    echo "Swap is not in that sum: it is on another volume (/System/Volumes/VM) that shares this one's free space."
     echo "This is the list of paths this job knows to look at, NOT an account of the volume."
-    echo "Space can also go where no du of this volume sees it: APFS volumes share one"
-    echo "container, so swap in /System/Volumes/VM (pogo#258) takes free space from this"
-    echo "volume while appearing in none of these paths."
-    swap="$(sysctl -n vm.swapusage 2>/dev/null)"
-    if [ -n "$swap" ]; then
-        echo "Swap now (sysctl vm.swapusage): $swap"
-    else
-        echo "Swap now: \`sysctl -n vm.swapusage\` returned nothing — not measured."
-    fi
+}
+
+# alert_subject PREFIX names the largest cause, when something is over its floor.
+alert_subject() {
+    local s
+    s="$1 on $(hostname -s 2>/dev/null || echo this host)"
+    [ -n "$CAUSE_NAME" ] && s="$s: $(awk -v k="$CAUSE_KB" 'BEGIN { printf "%.0fG", k / 1048576 }') is $CAUSE_NAME"
+    printf '%s' "$s"
 }
 
 # --- lock ------------------------------------------------------------------
@@ -806,6 +897,7 @@ alert() {
     # cooldown either, or a dry run would silence the next real alert for a day.
     if [ "$DRY_RUN" != "0" ]; then
         log "DRY RUN: alert NOT sent — a real fire would mail $ALERT_TO: $subject"
+        printf '%s\n' "$body" | sed 's/^/  | /'
         return 0
     fi
     now="$(date +%s)"
@@ -841,18 +933,15 @@ if [ "$CACHE_KB" -lt "$CACHE_FLOOR_KB" ]; then
     log "  cache $(human_kb "$CACHE_KB") < floor $(human_kb "$CACHE_FLOOR_KB"); reclaiming it would return $(human_kb "$CACHE_KB") of a $(human_kb "$USED_KB") fill and cost a full re-download."
     scope_note "$FREE_KB" "$TOTAL_KB" "$USED_KB" 0
     log "  Not firing \`go clean -modcache\`. This is a disk that needs a human, not a cron."
-    alert "disk low on $(hostname -s 2>/dev/null || echo this host) and the Go caches are not enough" \
+    alert "$(alert_subject "disk low")" \
         "$(printf '%s\n' \
             "$MOUNT is at $(capacity_pct "$USED_KB" "$FREE_KB")% capacity — $(human_kb "$FREE_KB") free of $(human_kb "$TOTAL_KB"), below the $(human_kb "$FREE_FLOOR_KB") floor." \
-            "" \
-            "Build-cache trim (mg-925f7) on this fire: $BUILD_STATUS." \
-            "" \
-            "The Go module cache reclaim (com.pogo.reclaim, mg-b7c3) did NOT fire: the cache is" \
-            "$(human_kb "$CACHE_KB"), below its $(human_kb "$CACHE_FLOOR_KB") floor. Deleting it would return" \
-            "$(human_kb "$CACHE_KB") of a $(human_kb "$USED_KB") fill and cost a full re-download." \
-            "" \
             "This is the case this job cannot fix." \
+            "" \
             "$(consumer_report "$USED_KB")" \
+            "" \
+            "Go build-cache trim on this fire: $BUILD_STATUS." \
+            "Go module cache: $(human_kb "$CACHE_KB"), under its $(human_kb "$CACHE_FLOOR_KB") floor, so it was left alone." \
             "" \
             "Why it matters now: ./build.sh is the refinery's merge gate, and on a full volume" \
             "it fails at the link step with 'no space left on device' — which reads like a" \
@@ -893,6 +982,8 @@ case "${FREE_AFTER_KB:-}" in
         exit "$EXIT_UNKNOWN"
         ;;
 esac
+# Step 2's size is of the cache just deleted; the report must measure what is left.
+MODCACHE_KB_KNOWN=""
 RECLAIMED_KB=$((FREE_AFTER_KB - FREE_KB))
 [ "$RECLAIMED_KB" -lt 0 ] && RECLAIMED_KB=0
 
@@ -904,15 +995,15 @@ if [ "$FREE_AFTER_KB" -lt "$FREE_FLOOR_KB" ]; then
     # other half of the "we installed the cron" failure: the job worked, did
     # everything it can do, and the condition it was installed for persists.
     log "STILL BELOW THE FLOOR after a successful reclaim: $(human_kb "$FREE_AFTER_KB") free < $(human_kb "$FREE_FLOOR_KB"). This job has now done everything it can do."
-    alert "disk still low on $(hostname -s 2>/dev/null || echo this host) after the Go cache reclaim" \
+    alert "$(alert_subject "disk still low")" \
         "$(printf '%s\n' \
-            "com.pogo.reclaim (mg-b7c3) ran \`go clean -modcache\` and reclaimed $(human_kb "$RECLAIMED_KB")." \
-            "Build-cache trim (mg-925f7) on this fire: $BUILD_STATUS." \
-            "" \
             "$MOUNT is STILL at $(capacity_pct "$USED_AFTER_KB" "$FREE_AFTER_KB")% capacity — $(human_kb "$FREE_AFTER_KB") free of $(human_kb "$TOTAL_KB")," \
             "below the $(human_kb "$FREE_FLOOR_KB") floor. The reclaim worked and was not enough." \
             "" \
             "$(consumer_report "$USED_AFTER_KB")" \
+            "" \
+            "Go build-cache trim on this fire: $BUILD_STATUS." \
+            "Go module cache: deleted on this fire, which returned $(human_kb "$RECLAIMED_KB")." \
             "" \
             "./build.sh is the refinery's merge gate; on a full volume it fails at the link" \
             "step with 'no space left on device', which reads like a broken branch." \

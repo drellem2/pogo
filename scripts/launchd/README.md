@@ -949,40 +949,49 @@ taken on that fire, of what pogo and its agents write to (mg-925f7; it replaced
 a list hardcoded on 2026-08-12 that was still being mailed in November):
 
 ```
-Measured on this fire (du -sk, each bounded at 60s):
-      4.2G  Go build cache  /Users/daniel/Library/Caches/go-build
-      2.1G  Go module cache  /Users/daniel/go/pkg/mod
-      9.1G  polecat worktrees  /Users/daniel/.pogo/polecats
-      2.5G  refinery  /Users/daniel/.pogo/refinery
-      3.0G  Claude scratch root  /private/tmp/claude-501
-      2.1G  ~/.cache  /Users/daniel/.cache
-     14.1G  $TMPDIR, all of it  /var/folders/.../T
-       93M      of which Go test fixtures (Test*, go-build*)
-      2.6G      of which mktemp -d dirs (tmp.*)
-These rows sum to 37.1G of the 363.7G used; the other 326.6G is NOT attributed here.
+Measured on this fire, largest first (each path by du -sk, bounded at 60s):
+     20.5G  Docker Desktop's disk file  ~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw
+     15.6G  swap (memory written to disk)
+     34.0G      memory held by fseventsd (may be part of the swap above)
+      5.4G  polecat worktrees  ~/.pogo/polecats
+      3.4G  Go module cache  ~/go/pkg/mod
+      2.7G  Go build cache  ~/Library/Caches/go-build
+      ...
+fseventsd is the macOS file-change service, and it holds 34.0G of memory. `sudo killall fseventsd` frees that memory; macOS restarts it.
+The path rows sum to 49.8G of the 392.1G used; the other 342.3G is NOT attributed here.
+Swap is not in that sum: it is on another volume (/System/Volumes/VM) that shares this one's free space.
 This is the list of paths this job knows to look at, NOT an account of the volume.
-...swap in /System/Volumes/VM (pogo#258) takes free space from this
-volume while appearing in none of these paths.
-Swap now (sysctl vm.swapusage): total = 5120.00M  used = 3681.56M  ...
 ```
 
-(A dry run on this box at 2026-11-05 16:46Z, the day after a manual reclaim.)
+(A dry run on the reference box at 2026-12-24 12:32Z, rows and paths shortened.)
+
+The rows are sorted by size, and the mail's subject names the largest one when
+it is over a floor: `disk low on <host>: 15G is swap` (mg-1251f). Swap is named
+only over `POGO_RECLAIM_SWAP_FLOOR_GB` (8), a path only over
+`POGO_RECLAIM_CAUSE_FLOOR_GB` (8). With nothing over its floor the subject is
+`disk low on <host>`. The fseventsd row appears only when swap is over its
+floor, and the `killall` line only when fseventsd is over
+`POGO_RECLAIM_FSEVENTSD_FLOOR_GB` (8). Its size is the MEM column of `top`,
+because `ps` rss leaves out compressed and swapped memory. Swap or `top` that
+cannot be read prints `not measured`, never 0. A dry run prints the mail body
+it would have sent.
+
 Each `du` is bounded by `POGO_RECLAIM_DU_TIMEOUT_SEC` (60). That includes the
 module-cache `du` that decides the verdict (mg-ae217), which is taken once and
 reused for its report row. A row `du` that runs out is printed as `TIMED OUT`,
 never as a size, and the sum becomes "at least". A module-cache `du` that runs
 out exits **3** UNKNOWN. The
 report is deliberately not an account of the volume. On 2026-11-05 the largest
-grower was fseventsd swap in `/System/Volumes/VM` (pogo#258), which no `du` of
-the Data volume can see. `POGO_RECLAIM_TMPDIR`, `POGO_RECLAIM_CLAUDE_TMP` and
+grower was swap in `/System/Volumes/VM` (pogo#258), which no `du` of the Data
+volume can see. `POGO_RECLAIM_TMPDIR`, `POGO_RECLAIM_CLAUDE_TMP` and
 `POGO_RECLAIM_DOCKER_RAW` override three of the paths.
 
-Since that run the report also has a row for `~/.pogo/agents` and one for Docker
-Desktop's disk file,
+The Docker Desktop row is its disk file,
 `~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw`
 (drellem2/pogo#315). The Docker file is sparse, so its row is the allocated size
 from `du`, which is smaller than the size `ls -l` shows. With no Docker the row
-reads `absent`. The job reports both and deletes nothing from either.
+reads `absent`. The job reports the Docker file and `~/.pogo/agents` and deletes
+nothing from either.
 
 So every path through the script that could be mistaken for "the disk is
 handled" states the opposite, computed from the run's own numbers rather than
