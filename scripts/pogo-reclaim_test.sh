@@ -179,12 +179,22 @@ if [ "$1 $2" = "refinery queue" ]; then
     echo "advisory: this is stderr and must not reach the parser" >&2
     cat "$WORK_DIR/refinery.json" 2>/dev/null
 fi
+if [ "$1 $2" = "config get" ]; then
+    # Not mayor/human, so a name read from config cannot pass for the fallback.
+    [ -s "$WORK_DIR/config.broken" ] && { cat "$WORK_DIR/config.broken"; exit "$(cat "$WORK_DIR/config_rc")"; }
+    case "$3" in
+        agents.coordinator) echo coord ;;
+        agents.escalation_box) echo person ;;
+        *) exit 1 ;;
+    esac
+fi
 exit 0
 EOF
 
     cat > "$STUBS/mg" <<'EOF'
 #!/usr/bin/env bash
 { echo "mg $*"; echo "--- body ---"; cat; } >> "$WORK_DIR/mail.log"
+[ -e "$WORK_DIR/mg_refuses.$3" ] && exit 3
 exit "$(cat "$WORK_DIR/mg_rc" 2>/dev/null || echo 0)"
 EOF
 
@@ -213,6 +223,9 @@ run() {
 cleanup() { [ -n "$WORK" ] && rm -rf "$WORK"; }
 
 called() { grep -q "^$1" "$WORK/calls.log"; }
+# mails counts attempted sends; mails_to NAME counts those to one recipient.
+mails() { grep -c '^mg mail send ' "$WORK/mail.log"; }
+mails_to() { grep -c "^mg mail send $1 " "$WORK/mail.log"; }
 gc_has() { [ -e "$WORK/gocache/$1" ]; }
 du_map() { printf '%s\t%s\n' "$1" "$2" >> "$WORK/du.map"; }
 
@@ -260,9 +273,10 @@ run
 [ "$RC" -eq 4 ] && pass "exits 4 (CANNOT HELP), not 0" || fail "expected 4, got $RC — a reassuring exit 0 here is the defect"
 called "go clean" && fail "ran go clean for 680M against a 453G fill" || pass "refused to fire"
 case "$OUT" in *"is NOT what is filling this volume"*) pass "names the cache as not the cause" ;; *) fail "did not say the cache is not the cause: $OUT" ;; esac
-case "$OUT" in *"needs a human, not a cron"*) pass "says what it cannot do" ;; *) fail "no cannot-fix statement" ;; esac
+case "$OUT" in *"needs somebody to clear it, not a cron"*) pass "says what it cannot do" ;; *) fail "no cannot-fix statement" ;; esac
 case "$OUT" in *"680M"*) pass "quotes the measured cache size" ;; *) fail "no cache size in output" ;; esac
-grep -q "mg mail send human" "$WORK/mail.log" && pass "alerted a human" || fail "nobody was told outside the log"
+[ "$(mails_to coord) $(mails_to person) $(mails)" = "1 0 1" ] && pass "one mail, to the coordinator, none to the escalation box" || fail "wrong recipients: $(grep '^mg ' "$WORK/mail.log")"
+grep -q "^mg mail send coord --from=pogo-reclaim " "$WORK/mail.log" && pass "the sender is pogo-reclaim, not the coordinator itself" || fail "wrong sender: $(grep '^mg ' "$WORK/mail.log")"
 grep -q "NOT an account of the volume" "$WORK/mail.log" && pass "the mail carries the scope caveat too" || fail "the caveat did not travel into the mail"
 cleanup
 
@@ -276,7 +290,7 @@ run POGO_RECLAIM_DRY_RUN=1
 [ "$RC" -eq 4 ] && pass "a dry run still reports the verdict it would reach (4)" || fail "expected 4, got $RC: $OUT"
 [ -s "$WORK/mail.log" ] && fail "a dry run sent a real alert: $(head -1 "$WORK/mail.log")" || pass "a dry run sent no mail"
 [ -e "$WORK/state/last_alert" ] && fail "a dry run stamped the alert cooldown, silencing the next real alert" || pass "a dry run left the cooldown stamp alone"
-case "$OUT" in *"DRY RUN: alert NOT sent"*"mail human"*) pass "says which alert it would have sent" ;; *) fail "the suppressed alert is not in the log: $OUT" ;; esac
+case "$OUT" in *"DRY RUN: alert NOT sent"*"mail coord"*) pass "says which alert it would have sent" ;; *) fail "the suppressed alert is not in the log: $OUT" ;; esac
 case "$OUT" in *"alert sent to"*) fail "the log claims an alert was sent" ;; *) pass "the log does not claim a send" ;; esac
 cleanup
 
@@ -467,7 +481,7 @@ echo $((7 * GB)) > "$WORK/clean_frees" # 8G free afterwards: still under the 20G
 run
 [ "$RC" -eq 0 ] && pass "exits 0 — the reclaim genuinely succeeded" || fail "expected 0, got $RC"
 case "$OUT" in *"STILL BELOW THE FLOOR"*) pass "says the reclaim was not enough" ;; *) fail "a successful reclaim that fixed nothing reported only success: $OUT" ;; esac
-grep -q "mg mail send human" "$WORK/mail.log" && pass "alerted a human" || fail "nobody was told the reclaim was not enough"
+[ "$(mails_to coord) $(mails)" = "1 1" ] && pass "told the coordinator, and only the coordinator" || fail "nobody was told the reclaim was not enough"
 cleanup
 
 # ---------------------------------------------------------------------------
@@ -525,7 +539,7 @@ FIRST="$(grep -c 'mg mail send' "$WORK/mail.log")"
 run
 SECOND="$(grep -c 'mg mail send' "$WORK/mail.log")"
 [ "$FIRST" -eq 1 ] && [ "$SECOND" -eq 1 ] && pass "the second fire within the cooldown sends nothing" || fail "sent $FIRST then $SECOND mails"
-case "$OUT" in *"alert suppressed"*) pass "logs the suppression rather than going quiet" ;; *) fail "suppressed silently" ;; esac
+case "$OUT" in *"alert to coord suppressed"*) pass "logs the suppression rather than going quiet" ;; *) fail "suppressed silently" ;; esac
 run POGO_RECLAIM_ALERT_COOLDOWN=0
 THIRD="$(grep -c 'mg mail send' "$WORK/mail.log")"
 [ "$THIRD" -eq 2 ] && pass "sends again once the cooldown elapses" || fail "expected 2 mails, got $THIRD"
@@ -542,6 +556,116 @@ case "$OUT" in *"alert NOT SENT"*) pass "says nobody was told" ;; *) fail "a fai
 echo 0 > "$WORK/mg_rc"
 run
 grep -q "mg mail send" "$WORK/mail.log" && pass "retries on the next fire (the cooldown stamp was not written)" || fail "a failed send burned the cooldown"
+cleanup
+
+# ---------------------------------------------------------------------------
+# 8c-8i. WHO IS MAILED (mg-5b7d4)
+# ---------------------------------------------------------------------------
+# §2 is the ordinary case: one mail to the coordinator, none to a person.
+# low_world FREE_KB: a low disk this job cannot fix, at that much free space.
+low_world() {
+    fixture
+    echo "$1" > "$WORK/free"
+    echo $((460 * GB)) > "$WORK/total"
+    echo $((680 * 1024)) > "$WORK/cache"
+}
+
+echo "-- 8c. critical: both are mailed, even inside the ordinary mail's cooldown --"
+low_world $((7 * GB))
+run
+[ "$(mails_to coord) $(mails_to person)" = "1 0" ] && pass "control: the ordinary mail went out and started its cooldown" || fail "control: $(grep '^mg ' "$WORK/mail.log")"
+echo $((1 * GB)) > "$WORK/free"
+run
+[ "$(mails_to coord) $(mails_to person)" = "2 1" ] && pass "critical mails both, 0s after the ordinary mail" || fail "expected 2 and 1: $OUT"
+grep "^mg mail send person " "$WORK/mail.log" | grep -q "subject=CRITICAL: disk low" && pass "the subject says CRITICAL" || fail "the subject does not say CRITICAL"
+grep -q "Only 1.0G is free, below the 2.0G critical floor" "$WORK/mail.log" && pass "the body says why" || fail "no reason in the body"
+run
+[ "$(mails)" -eq 3 ] && pass "the critical mail has a cooldown of its own" || fail "a second critical fire mailed again: $(mails)"
+run POGO_RECLAIM_ALERT_COOLDOWN=0
+[ "$(mails)" -eq 3 ] && pass "which the ordinary cooldown knob does not move" || fail "the ordinary knob moved the critical cooldown"
+run POGO_RECLAIM_CRITICAL_ALERT_COOLDOWN=0
+[ "$(mails_to coord) $(mails_to person)" = "3 2" ] && pass "and POGO_RECLAIM_CRITICAL_ALERT_COOLDOWN does" || fail "expected 3 and 2: $(grep '^mg ' "$WORK/mail.log")"
+echo $((7 * GB)) > "$WORK/free"
+run
+[ "$(mails)" -eq 5 ] && pass "back above the critical floor: no ordinary mail on the heels of the critical one" || fail "mailed again: $OUT"
+cleanup
+
+echo "-- 8d. critical: a refused recipient does not cost the other one its mail --"
+low_world $((1 * GB))
+touch "$WORK/mg_refuses.coord"
+run
+case "$OUT" in *"\`mg mail send coord\` failed"*"alert sent to person"*) pass "the escalation box is mailed when the coordinator's send fails" ;; *) fail "$OUT" ;; esac
+rm "$WORK/mg_refuses.coord"
+run
+[ "$(mails_to coord) $(mails_to person)" = "2 1" ] && pass "the next fire retries only the send that failed" || fail "expected 2 and 1: $(grep '^mg ' "$WORK/mail.log")"
+cleanup
+
+echo "-- 8e. config unreadable: a mail still goes out, and the log says to whom and why --"
+for how in "1|error: unknown command|failed or is unavailable" "0|Usage: pogo [command]|unusable value"; do
+    IFS='|' read -r crc text why <<< "$how"
+    low_world $((7 * GB))
+    echo "$text" > "$WORK/config.broken"
+    echo "$crc" > "$WORK/config_rc"
+    run
+    [ "$(mails_to mayor) $(mails)" = "1 1" ] && pass "$why: one mail, to the fallback coordinator" || fail "$why: $(grep '^mg ' "$WORK/mail.log")"
+    case "$OUT" in *"could not read [agents] coordinator ("*"$why"*") — alerting the fallback 'mayor'"*"alert sent to mayor"*) pass "$why: logged with the recipient" ;; *) fail "$why: not logged: $OUT" ;; esac
+    echo $((1 * GB)) > "$WORK/free"
+    run
+    [ "$(mails_to mayor) $(mails_to human)" = "2 1" ] && pass "$why: critical falls back to both names" || fail "$why: $(grep '^mg ' "$WORK/mail.log")"
+    cleanup
+done
+low_world $((7 * GB))
+rm "$STUBS/pogo"
+run PATH="$STUBS:/usr/bin:/bin"
+[ "$(mails_to mayor) $(mails)" = "1 1" ] && pass "no pogo CLI: one mail, to the fallback coordinator" || fail "no pogo CLI: $OUT"
+case "$OUT" in *"(no pogo CLI on PATH) — alerting the fallback 'mayor'"*) pass "no pogo CLI: logged with the recipient" ;; *) fail "no pogo CLI: not logged: $OUT" ;; esac
+cleanup
+
+echo "-- 8f. explicit recipients win over config; one box is never mailed twice --"
+low_world $((1 * GB))
+run POGO_RECLAIM_ALERT_TO=pm-x POGO_RECLAIM_ESCALATION_BOX=ops
+[ "$(mails_to pm-x) $(mails_to ops) $(mails)" = "1 1 2" ] && pass "both overrides are used" || fail "$(grep '^mg ' "$WORK/mail.log")"
+cleanup
+low_world $((1 * GB))
+run POGO_RECLAIM_ALERT_TO=person
+[ "$(mails_to person) $(mails)" = "1 1" ] && pass "coordinator and escalation box the same: one mail" || fail "$(grep '^mg ' "$WORK/mail.log")"
+cleanup
+
+echo "-- 8g. critical is reported on the exits that otherwise only log --"
+# Each at 1G and, as the control, at 7G, where these exits have never mailed.
+for free in 1 7; do
+    [ "$free" = 1 ] && want="1 1" || want="0 0"
+    low_world $((free * GB))
+    : > "$WORK/cache" # du fails
+    run
+    [ "$RC $(mails_to coord) $(mails_to person)" = "3 $want" ] && pass "${free}G, cache unreadable: exit 3, mails $want" || fail "${free}G: rc $RC: $OUT"
+    cleanup
+    low_world $((free * GB))
+    echo hang > "$WORK/cache"
+    run POGO_RECLAIM_DU_TIMEOUT_SEC=1
+    [ "$RC $(mails_to coord) $(mails_to person)" = "3 $want" ] && pass "${free}G, cache du timed out: exit 3, mails $want" || fail "${free}G: rc $RC: $OUT"
+    cleanup
+    low_world $((free * GB))
+    echo $((7 * GB)) > "$WORK/cache"
+    echo 1 > "$WORK/clean_rc"
+    run
+    [ "$RC $(mails_to coord) $(mails_to person)" = "1 $want" ] && pass "${free}G, go clean failed: exit 1, mails $want" || fail "${free}G: rc $RC: $OUT"
+    cleanup
+done
+
+echo "-- 8h. the level that counts is the one after the reclaim --"
+low_world $((1 * GB))
+echo $((7 * GB)) > "$WORK/cache"
+echo $((7 * GB)) > "$WORK/clean_frees"
+run
+[ "$(mails_to coord) $(mails_to person)" = "1 0" ] && pass "reclaimed from 1G to 8G: the coordinator only" || fail "$(grep '^mg ' "$WORK/mail.log")"
+cleanup
+
+echo "-- 8i. a critical dry run mails nobody and names both --"
+low_world $((1 * GB))
+run POGO_RECLAIM_DRY_RUN=1
+[ "$(mails)" -eq 0 ] && [ -z "$(ls "$WORK/state")" ] && pass "no mail, no stamp" || fail "mailed or stamped: $(ls "$WORK/state")"
+case "$OUT" in *"would mail coord: CRITICAL"*"would mail person: CRITICAL"*) pass "names both recipients" ;; *) fail "$OUT" ;; esac
 cleanup
 
 # ---------------------------------------------------------------------------

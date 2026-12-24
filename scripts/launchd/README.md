@@ -875,7 +875,7 @@ reads like a broken branch.
 |---|---|---|
 | `POGO_RECLAIM_FREE_FLOOR_GB` | 20 | The **observed damage**. A build fails because the volume is full. |
 | `POGO_RECLAIM_CACHE_FLOOR_GB` | 5 | **What the reclaim can return.** Deleting a 200M cache off a full disk returns 200M and a re-download. |
-| `POGO_RECLAIM_CRITICAL_FREE_GB` | 2 | Below this, an in-flight build no longer wins the tie. |
+| `POGO_RECLAIM_CRITICAL_FREE_GB` | 2 | Below this, an in-flight build no longer wins the tie, and the low-disk mail also goes to the escalation box. |
 
 Either arm alone is worse than useless:
 
@@ -999,11 +999,34 @@ fixed:
 
 - A **successful reclaim** prints a `WHAT THIS DOES NOT FIX` block with the
   post-run fill, and — if the volume is still under the floor — logs
-  `STILL BELOW THE FLOOR` and mails `human`.
+  `STILL BELOW THE FLOOR` and mails the coordinator.
 - A **low disk with a small module cache** does not run `go clean`. After the
   build-cache trim has run, it exits **4**, logs `the Go module cache is NOT what is filling this
-  volume`, and mails `human` (rate-limited to once per 24h). The mail says
-  what the trim did.
+  volume`, and mails the coordinator (rate-limited to once per 24h). The mail
+  says what the trim did.
+
+### Who is mailed
+
+| Free space | Recipients | Cooldown |
+|---|---|---|
+| Below `POGO_RECLAIM_FREE_FLOOR_GB` (20) | `[agents] coordinator` | `POGO_RECLAIM_ALERT_COOLDOWN` (86400s) |
+| Below `POGO_RECLAIM_CRITICAL_FREE_GB` (2) | `[agents] coordinator` **and** `[agents] escalation_box` | `POGO_RECLAIM_CRITICAL_ALERT_COOLDOWN` (86400s) |
+
+Agents fill the disk and agents can clear it, so ordinary low disk is the
+coordinator's (mg-5b7d4). A full disk stops the fleet, and the coordinator may be
+down with it, so the critical mail also goes to the box a person reads. The two
+cooldowns are separate: an ordinary mail does not suppress a critical one. A
+critical mail does start the ordinary cooldown, because it says everything the
+ordinary one would.
+
+Below the critical floor the exits that otherwise only log (the module cache
+could not be measured, or `go clean` failed) are mailed too.
+
+Both names are read with `pogo config get`, as the nightly deploy runner does.
+One that cannot be read falls back to `mayor` / `human`, and the log says which
+recipient was used and why. `POGO_RECLAIM_ALERT_TO` and
+`POGO_RECLAIM_ESCALATION_BOX` override them. The sender is `pogo-reclaim`
+(`POGO_RECLAIM_ALERT_FROM`), which has no mailbox, so do not reply to it.
 
 On this host *today* the free-space arm is satisfied continuously (99% used,
 ~6.9 GiB free), so the cache-size arm is the only one deciding and every sample
@@ -1069,7 +1092,7 @@ POGO_RECLAIM_DRY_RUN=1 POGO_RECLAIM_FREE_FLOOR_GB=999 ~/.pogo/bin/pogo-reclaim.s
 Takes every measurement, prints the verdict, the trim count it *would* remove
 and the scope note, and removes nothing. It mails nobody: in its place it logs
 `DRY RUN: alert NOT sent — a real fire would mail …`, and it leaves the
-`last_alert` cooldown stamp untouched (mg-ae217; before that, a dry run sent the
+`last_alert*` cooldown stamps untouched (mg-ae217; before that, a dry run sent the
 real cannot-help mail).
 
 ## Revision Probe Agent (`com.pogo.revisionprobe`)
