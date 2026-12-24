@@ -237,7 +237,8 @@ set -u
 #                       what happened. The pre-clean 7.3G was above it, so the
 #                       condition that produced this ticket would have fired.
 #   CRITICAL_FREE_GB=2  The "the build is doomed anyway" line. Above it, an
-#                       in-flight build wins the tie; below it, the reclaim does.
+#                       in-flight build wins the tie; below it, the reclaim does,
+#                       and the low-disk mail also goes to the escalation box.
 #
 # WHAT THESE TWO NUMBERS MEAN ON THIS HOST TODAY, stated because it is not the
 # design's steady state: the volume is at 99% with ~6.9 GiB free, so the
@@ -250,8 +251,20 @@ FREE_FLOOR_GB="${POGO_RECLAIM_FREE_FLOOR_GB:-20}"
 CACHE_FLOOR_GB="${POGO_RECLAIM_CACHE_FLOOR_GB:-5}"
 CRITICAL_FREE_GB="${POGO_RECLAIM_CRITICAL_FREE_GB:-2}"
 ALERT_COOLDOWN_SEC="${POGO_RECLAIM_ALERT_COOLDOWN:-86400}"
-ALERT_TO="${POGO_RECLAIM_ALERT_TO:-human}"
-ALERT_FROM="${POGO_RECLAIM_ALERT_FROM:-mayor}"
+# Who is mailed (mg-5b7d4). Low disk goes to the fleet's coordinator: agents fill
+# the disk and agents can clear it. Below CRITICAL_FREE_GB the escalation box, the
+# one a person reads, is mailed as well: a full disk stops the fleet, and the
+# coordinator may be down with it. The critical mail has its own cooldown, so an
+# ordinary mail sent earlier cannot suppress it.
+#
+# Unset, both names are read from config by resolve_alert_recipients. The values
+# here are what it falls back to, the same two pogo-deploy.sh uses.
+CRITICAL_ALERT_COOLDOWN_SEC="${POGO_RECLAIM_CRITICAL_ALERT_COOLDOWN:-86400}"
+ALERT_TO="${POGO_RECLAIM_ALERT_TO:-mayor}"
+ESCALATION_BOX="${POGO_RECLAIM_ESCALATION_BOX:-human}"
+# Not an agent's name: from the coordinator, this would be the coordinator
+# mailing itself. mg does not require a sender to have a mailbox.
+ALERT_FROM="${POGO_RECLAIM_ALERT_FROM:-pogo-reclaim}"
 DRY_RUN="${POGO_RECLAIM_DRY_RUN:-0}"
 
 # Build-cache arm (mg-925f7). See "THE BUILD CACHE" in the header.
@@ -291,6 +304,10 @@ case "$DU_TIMEOUT_SEC" in '' | *[!0-9]* | 0) DU_TIMEOUT_SEC=60 ;; esac
 STATE_DIR="${POGO_RECLAIM_STATE_DIR:-${POGO_HOME:-$HOME/.pogo}/reclaim}"
 LOCK_DIR="$STATE_DIR/reclaim.lock.d"
 ALERT_STAMP="$STATE_DIR/last_alert"
+# One stamp per recipient of the critical mail, so a send that failed is retried
+# on the next fire without repeating the one that worked.
+CRITICAL_STAMP="$STATE_DIR/last_alert_critical"
+ESCALATION_STAMP="$STATE_DIR/last_alert_escalation"
 STALE_LOCK_MIN=30
 
 EXIT_OK=0
@@ -846,6 +863,114 @@ if [ "$FREE_KB" -ge "$FREE_FLOOR_KB" ]; then
     exit "$EXIT_OK"
 fi
 
+# --- alerts ----------------------------------------------------------------
+# read_config_name KEY prints the resolved value of KEY from `pogo config get`,
+# or prints why it could not and returns 1. Same reading as pogo-deploy.sh: the
+# CLI reads the config files itself, so it answers while pogod is down, and only
+# a single token of mailbox-name characters is accepted as a recipient.
+read_config_name() {
+    local out
+    command -v pogo >/dev/null 2>&1 || { printf 'no pogo CLI on PATH'; return 1; }
+    out="$(bounded pogo config get "$1")" || { printf '`pogo config get` failed or is unavailable'; return 1; }
+    case "$out" in
+        '' | *[!A-Za-z0-9._@-]*) printf 'unusable value'; return 1 ;;
+    esac
+    printf '%s' "$out"
+}
+
+# resolve_alert_recipients settles ALERT_TO and ESCALATION_BOX. A name that
+# cannot be read keeps its fallback and the log says so: a mis-routed alert is
+# better than none. An explicit POGO_RECLAIM_* value is never overridden.
+resolve_alert_recipients() {
+    local v
+    if [ -z "${POGO_RECLAIM_ALERT_TO:-}" ]; then
+        if v="$(read_config_name agents.coordinator)"; then
+            ALERT_TO="$v"
+        else
+            log "alert: could not read [agents] coordinator ($v) — alerting the fallback '$ALERT_TO'"
+        fi
+    fi
+    if [ -z "${POGO_RECLAIM_ESCALATION_BOX:-}" ]; then
+        if v="$(read_config_name agents.escalation_box)"; then
+            ESCALATION_BOX="$v"
+        else
+            log "alert: could not read [agents] escalation_box ($v) — the fallback for a critical alert is '$ESCALATION_BOX'"
+        fi
+    fi
+}
+
+write_stamp() { date +%s > "$1.tmp" && mv "$1.tmp" "$1"; }
+
+# send_alert TO STAMP COOLDOWN_SEC SUBJECT BODY mails one recipient, at most once
+# per cooldown, so a disk that stays full does not deliver a mail every 30
+# minutes — which is how a real signal gets filtered into a rule. Returns 0 only
+# when a mail was sent. Best-effort: a box without `mg` still gets the full log.
+send_alert() {
+    local to="$1" stamp="$2" cooldown="$3" subject="$4" body="$5" now last=0
+    # A dry run is a question about what this job WOULD do; a mail is a thing it
+    # DID (mg-ae217). It must not fire, and must not stamp the cooldown either,
+    # or a dry run would silence the next real alert for a day.
+    if [ "$DRY_RUN" != "0" ]; then
+        log "DRY RUN: alert NOT sent — a real fire would mail $to: $subject"
+        return 1
+    fi
+    now="$(date +%s)"
+    [ -f "$stamp" ] && last="$(cat "$stamp" 2>/dev/null || echo 0)"
+    case "$last" in '' | *[!0-9]*) last=0 ;; esac
+    if [ $((now - last)) -lt "$cooldown" ]; then
+        log "alert to $to suppressed (last sent $((now - last))s ago, cooldown ${cooldown}s) — this log is the full record"
+        return 1
+    fi
+    if ! command -v mg >/dev/null 2>&1; then
+        log "alert to $to NOT SENT: \`mg\` is not on PATH ($PATH)"
+        return 1
+    fi
+    if printf '%s\n' "$body" | mg mail send "$to" --from="$ALERT_FROM" --subject="$subject" --body-file - >/dev/null 2>&1; then
+        write_stamp "$stamp"
+        log "alert sent to $to: $subject"
+        return 0
+    fi
+    log "alert NOT SENT: \`mg mail send $to\` failed"
+    return 1
+}
+
+is_critical() { [ "$1" -lt "$CRITICAL_FREE_KB" ]; }
+
+# alert FREE_KB SUBJECT BODY mails the coordinator, and below the critical floor
+# the escalation box too.
+alert() {
+    local free_kb="$1" subject="$2" body="$3"
+    resolve_alert_recipients
+    if is_critical "$free_kb"; then
+        subject="CRITICAL: $subject"
+        body="$(printf '%s\n' \
+            "Only $(human_kb "$free_kb") is free, below the $(human_kb "$CRITICAL_FREE_KB") critical floor. A full disk stops the fleet." \
+            "This mail goes to $ALERT_TO, who should clear it, and to $ESCALATION_BOX in case $ALERT_TO is down." \
+            "" "$body")"
+        # The critical mail says all the ordinary one would, so it starts the
+        # ordinary cooldown too.
+        send_alert "$ALERT_TO" "$CRITICAL_STAMP" "$CRITICAL_ALERT_COOLDOWN_SEC" "$subject" "$body" && write_stamp "$ALERT_STAMP"
+        [ "$ESCALATION_BOX" = "$ALERT_TO" ] ||
+            send_alert "$ESCALATION_BOX" "$ESCALATION_STAMP" "$CRITICAL_ALERT_COOLDOWN_SEC" "$subject" "$body"
+    else
+        send_alert "$ALERT_TO" "$ALERT_STAMP" "$ALERT_COOLDOWN_SEC" "$subject" "$body"
+    fi
+    [ "$DRY_RUN" = "0" ] || printf '%s\n' "$body" | sed 's/^/  | /'
+    return 0
+}
+
+# alert_if_critical WHY is for the exits that otherwise only log: a fire that
+# could not measure or could not reclaim. Below the critical floor that silence
+# would leave a full disk unreported.
+alert_if_critical() {
+    is_critical "$FREE_KB" || return 0
+    measure_consumers
+    alert "$FREE_KB" "$(alert_subject "disk low")" \
+        "$(printf '%s\n' "$1" "" "$(consumer_report "$USED_KB")" "" \
+            "Go build-cache trim on this fire: $BUILD_STATUS." \
+            "Full log: ${POGO_RECLAIM_LOG:-~/Library/Logs/pogo/pogo-reclaim.log}")"
+}
+
 # --- step 2: the expensive measurement -------------------------------------
 # Bounded like every other `du` here (mg-ae217): it was the one uncapped walk on
 # the low-disk path, so a report's worst case was 7 bounded walks PLUS however
@@ -856,10 +981,12 @@ case $? in
     0) ;;
     2)
         log "UNKNOWN: measuring $MODCACHE TIMED OUT after ${DU_TIMEOUT_SEC}s — free space IS below the floor and this fire did not establish whether the cache is why"
+        alert_if_critical "Nothing was reclaimed: measuring the Go module cache timed out after ${DU_TIMEOUT_SEC}s."
         exit "$EXIT_UNKNOWN"
         ;;
     *)
         log "UNKNOWN: could not measure $MODCACHE (du -sk returned no size) — free space IS below the floor and this fire did not establish whether the cache is why"
+        alert_if_critical "Nothing was reclaimed: the size of the Go module cache could not be read."
         exit "$EXIT_UNKNOWN"
         ;;
 esac
@@ -886,40 +1013,6 @@ scope_note() {
     echo "    and the next full-disk build failure will still present as a broken branch."
 }
 
-# alert mails the one reader who can act on a fill this job cannot reclaim.
-# Rate-limited to once per cooldown so a disk that stays full does not deliver a
-# mail every 30 minutes — which is how a real signal gets filtered into a rule.
-# Best-effort throughout: a box without `mg` still gets the full log.
-alert() {
-    local subject="$1" body="$2" now last
-    # A dry run is a question about what this job WOULD do; a mail to a human is
-    # a thing it DID (mg-ae217). It must not fire, and must not stamp the
-    # cooldown either, or a dry run would silence the next real alert for a day.
-    if [ "$DRY_RUN" != "0" ]; then
-        log "DRY RUN: alert NOT sent — a real fire would mail $ALERT_TO: $subject"
-        printf '%s\n' "$body" | sed 's/^/  | /'
-        return 0
-    fi
-    now="$(date +%s)"
-    last=0
-    [ -f "$ALERT_STAMP" ] && last="$(cat "$ALERT_STAMP" 2>/dev/null || echo 0)"
-    case "$last" in '' | *[!0-9]*) last=0 ;; esac
-    if [ $((now - last)) -lt "$ALERT_COOLDOWN_SEC" ]; then
-        log "alert suppressed (last sent $((now - last))s ago, cooldown ${ALERT_COOLDOWN_SEC}s) — the log below is the full record"
-        return 0
-    fi
-    if ! command -v mg >/dev/null 2>&1; then
-        log "alert NOT SENT: \`mg\` is not on PATH ($PATH) — nobody was told outside this log"
-        return 0
-    fi
-    if printf '%s\n' "$body" | mg mail send "$ALERT_TO" --from="$ALERT_FROM" --subject="$subject" --body-file - >/dev/null 2>&1; then
-        echo "$now" > "$ALERT_STAMP.tmp" && mv "$ALERT_STAMP.tmp" "$ALERT_STAMP"
-        log "alert sent to $ALERT_TO: $subject"
-    else
-        log "alert NOT SENT: \`mg mail send $ALERT_TO\` failed — nobody was told outside this log"
-    fi
-}
-
 if [ "$CACHE_KB" -lt "$CACHE_FLOOR_KB" ]; then
     # THE CASE THAT MUST NOT READ AS SUCCESS.
     #
@@ -932,8 +1025,8 @@ if [ "$CACHE_KB" -lt "$CACHE_FLOOR_KB" ]; then
     log "CANNOT HELP: free space is below the floor and the Go module cache is NOT what is filling this volume."
     log "  cache $(human_kb "$CACHE_KB") < floor $(human_kb "$CACHE_FLOOR_KB"); reclaiming it would return $(human_kb "$CACHE_KB") of a $(human_kb "$USED_KB") fill and cost a full re-download."
     scope_note "$FREE_KB" "$TOTAL_KB" "$USED_KB" 0
-    log "  Not firing \`go clean -modcache\`. This is a disk that needs a human, not a cron."
-    alert "$(alert_subject "disk low")" \
+    log "  Not firing \`go clean -modcache\`. This is a disk that needs somebody to clear it, not a cron."
+    alert "$FREE_KB" "$(alert_subject "disk low")" \
         "$(printf '%s\n' \
             "$MOUNT is at $(capacity_pct "$USED_KB" "$FREE_KB")% capacity — $(human_kb "$FREE_KB") free of $(human_kb "$TOTAL_KB"), below the $(human_kb "$FREE_FLOOR_KB") floor." \
             "This is the case this job cannot fix." \
@@ -969,6 +1062,7 @@ CLEAN_RC=$?
 
 if [ "$CLEAN_RC" -ne 0 ]; then
     log "FAILED: \`go clean -modcache\` exited $CLEAN_RC — the cache was NOT reclaimed and the volume is still $(human_kb "$FREE_KB") free"
+    alert_if_critical "\`go clean -modcache\` failed (exit $CLEAN_RC), so the Go module cache was not reclaimed."
     exit "$EXIT_FAILED"
 fi
 
@@ -995,7 +1089,7 @@ if [ "$FREE_AFTER_KB" -lt "$FREE_FLOOR_KB" ]; then
     # other half of the "we installed the cron" failure: the job worked, did
     # everything it can do, and the condition it was installed for persists.
     log "STILL BELOW THE FLOOR after a successful reclaim: $(human_kb "$FREE_AFTER_KB") free < $(human_kb "$FREE_FLOOR_KB"). This job has now done everything it can do."
-    alert "$(alert_subject "disk still low")" \
+    alert "$FREE_AFTER_KB" "$(alert_subject "disk still low")" \
         "$(printf '%s\n' \
             "$MOUNT is STILL at $(capacity_pct "$USED_AFTER_KB" "$FREE_AFTER_KB")% capacity — $(human_kb "$FREE_AFTER_KB") free of $(human_kb "$TOTAL_KB")," \
             "below the $(human_kb "$FREE_FLOOR_KB") floor. The reclaim worked and was not enough." \
