@@ -1,7 +1,8 @@
 package claude
 
-// Live acceptance for drellem2/pogo#314 part 2 (mg-acd33): a spawn in an
-// untrusted repository, and in a linked worktree of one, reaches the composer.
+// Live acceptance for the trust hook (mg-acd33, mg-b8180): which trust dialogs
+// Claude Code draws, and that a spawn gets past exactly the approved ones. The
+// titles and rows are 2.1.358's.
 //
 //	POGO_CLAUDE_TRUST_E2E=1 go test ./internal/claude/ \
 //	    -run TestClaudeTrustDialogIsAnsweredLive -v
@@ -16,6 +17,7 @@ package claude
 // on a Claude that showed no dialog, or the other wording.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,52 +42,53 @@ func TestClaudeTrustDialogIsAnsweredLive(t *testing.T) {
 	// The end of the dialog's footer, so the rows above it are already drawn.
 	const footer = "to cancel"
 
-	t.Run("worktree of the home folder: same row, wider grant, no keystroke", func(t *testing.T) {
-		p := Provider
-		_, screen := spawnTokenOnlyIn(t, bin, &p, token, func(home string) string {
-			return repoWorktree(t, home, filepath.Join(filepath.Dir(home), "wt"))
-		}, "POGO-NEVER-ON-SCREEN")
-		if !containsSpaceless(screen, "holds your home folder") || !containsSpaceless(screen, labelYesRepo) {
-			t.Fatalf("want the home-folder grant over the repository row. Screen tail:\n%s", screenTail(screen))
-		}
-		// The hook watched for the whole budget and left the dialog up.
-		if containsSpaceless(screen, composerFooterMarker) {
-			t.Fatalf("pogo trusted the whole home folder. Screen tail:\n%s", screenTail(screen))
-		}
-	})
-
+	// answered: pogo accepts the row. The others are held, because nobody has
+	// approved those grants (trustAcceptLabels).
 	for _, tt := range []struct {
-		name, row string
-		worktree  bool
+		name, title, row string
+		answered         bool
+		mkDir            func(home string) string
 	}{
-		{"plain repository", labelYes, false},
-		{"linked worktree", labelYesRepo, true},
+		{"plain repository", "Trust this folder?", labelYes, true,
+			func(home string) string { return untrustedRepo(t, home, false) }},
+		{"folder with no repository", "Trust this folder?", labelYes, true,
+			func(home string) string {
+				dir := filepath.Join(home, "plain")
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			}},
+		{"linked worktree", "Trust this repository?", "Yes, I trust this repository", false,
+			func(home string) string { return untrustedRepo(t, home, true) }},
+		{"worktree of the home folder", "Trust this repository and your home folder?",
+			"Yes, I trust this repository and my home folder", false,
+			func(home string) string { return repoWorktree(t, home, filepath.Join(filepath.Dir(home), "wt")) }},
 	} {
-		mkDir := func(home string) string { return untrustedRepo(t, home, tt.worktree) }
-
 		t.Run(tt.name+": positive control, the dialog renders", func(t *testing.T) {
 			p := Provider
 			p.PostSpawnHook = nil
-			_, screen := spawnTokenOnlyIn(t, bin, &p, token, mkDir, footer)
+			_, screen := spawnTokenOnlyIn(t, bin, &p, token, tt.mkDir, footer)
 			if !matchesTrustDialog([]byte(screen)) || containsSpaceless(screen, composerFooterMarker) {
 				t.Fatalf("want the trust dialog and no composer. Screen tail:\n%s", screenTail(screen))
 			}
-			if got := containsSpaceless(screen, labelYesRepo); got != tt.worktree || !containsSpaceless(screen, tt.row) {
-				t.Fatalf("the accept row is not %q. Screen tail:\n%s", tt.row, screenTail(screen))
+			// The footer follows the row, so a longer label does not pass.
+			if !containsSpaceless(screen, tt.title) || !containsSpaceless(screen, tt.row+" enter to confirm") {
+				t.Fatalf("want title %q and accept row %q. Screen tail:\n%s", tt.title, tt.row, screenTail(screen))
 			}
 			t.Logf("screen tail:\n%s", screenTail(screen))
 		})
 
-		t.Run(tt.name+": the hook answers it and the composer comes up", func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s: answered=%v", tt.name, tt.answered), func(t *testing.T) {
 			p := Provider
 			// No screen says this, so only the composer or an exit ends the wait early.
-			_, screen := spawnTokenOnlyIn(t, bin, &p, token, mkDir, "POGO-NEVER-ON-SCREEN")
+			_, screen := spawnTokenOnlyIn(t, bin, &p, token, tt.mkDir, "POGO-NEVER-ON-SCREEN")
 			if !matchesTrustDialog([]byte(screen)) {
-				t.Errorf("the dialog never rendered, so nothing was answered. Screen tail:\n%s", screenTail(screen))
+				t.Errorf("the dialog never rendered. Screen tail:\n%s", screenTail(screen))
 			}
-			if !containsSpaceless(screen, composerFooterMarker) {
-				t.Fatalf("the composer never rendered within %s. Screen tail:\n%s",
-					bypassScreenBudget, screenTail(screen))
+			if got := containsSpaceless(screen, composerFooterMarker); got != tt.answered {
+				t.Fatalf("composer reached = %v within %s, want %v. Screen tail:\n%s",
+					got, bypassScreenBudget, tt.answered, screenTail(screen))
 			}
 		})
 	}

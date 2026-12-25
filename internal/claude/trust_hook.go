@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,20 @@ import (
 // collapse before matching; this brings Claude in line.
 var trustDialogMarker = regexp.MustCompile(`(?i)safetycheck`)
 
+// trustDialogTitles are the titles Claude Code 2.1.358 draws in place of the
+// "Quick safety check" sentence, whitespace-collapsed and lower-cased: in a plain
+// folder or repository, in a linked worktree, and in a linked worktree of a
+// repository that is the home folder. All three were captured live (mg-b8180).
+//
+// A title only says that this is the trust dialog, so that it is held under its
+// name and its rows are read. Whether it is answered depends on the row labels:
+// see trustAcceptLabels, which does not have the last two dialogs' accept rows.
+var trustDialogTitles = []string{
+	"trustthisfolder?",
+	"trustthisrepository?",
+	"trustthisrepositoryandyourhomefolder?",
+}
+
 // collapse removes ALL whitespace from s. Both predicates below match against
 // collapsed text — see trustDialogMarker for why the whitespace must go, and
 // composerReady for why the sentinels are collapsed too rather than only the
@@ -37,9 +52,18 @@ func collapse(s string) string {
 
 // matchesTrustDialog reports whether PTY output contains Claude's trust dialog.
 // It strips ANSI escapes and then all whitespace before matching — see
-// trustDialogMarker for why the whitespace must go.
+// trustDialogMarker for why the whitespace must go. A title counts only as a
+// whole screen row, because the words alone are ordinary prose.
 func matchesTrustDialog(output []byte) bool {
-	return trustDialogMarker.MatchString(collapse(string(agent.StripANSI(output))))
+	if trustDialogMarker.MatchString(collapse(string(agent.StripANSI(output)))) {
+		return true
+	}
+	for _, line := range screenLines(output) {
+		if slices.Contains(trustDialogTitles, strings.ToLower(collapse(line))) {
+			return true
+		}
+	}
+	return false
 }
 
 // TrustDialogGateName is the unanswered trust dialog's name as
@@ -47,8 +71,9 @@ func matchesTrustDialog(output []byte) bool {
 const TrustDialogGateName = "workspace trust dialog"
 
 // TrustDialogRemedy is what to do about a trust dialog the hook would not
-// answer. Measured on 2.1.348: trusting a repository once also covers its
-// linked worktrees, so the next polecat worktree shows no dialog (mg-6afd8).
+// answer. Measured on 2.1.348 and 2.1.358: trusting a repository once also
+// covers its linked worktrees, so the next polecat worktree shows no dialog
+// (mg-6afd8, mg-b8180).
 const TrustDialogRemedy = "run `claude` once by hand in the source repository, choose Yes if you trust it, " +
 	"and quit; then re-dispatch"
 
@@ -64,9 +89,7 @@ func preComposerGate(output []byte) string {
 	case matchesAPIKeyPrompt(output):
 		return APIKeyGateName
 	case readScreen(output).Kind == agent.ScreenDialog:
-		// A dialog neither marker knows, such as a reworded one. Claude Code
-		// 2.1.358 titles the trust dialog "Trust this folder?" in a plain
-		// repository, which trustDialogMarker does not match.
+		// A dialog neither marker knows, such as a reworded one.
 		return agent.UnansweredDialogGateName
 	}
 	return ""
@@ -101,7 +124,9 @@ const (
 // fails closed.
 //
 // Labels are compared whole, never by prefix or substring. Adding one here is a
-// new grant and needs its own approval.
+// new grant and needs its own approval. "Yes, I trust this repository", which
+// Claude Code 2.1.358 draws in a linked worktree, has none yet: that dialog is
+// recognised, held and reported, and gets no keystroke (mg-b8180).
 var (
 	trustAcceptLabels = []string{"yes,itrustthisfolder", trustRepoLabel, "yes,proceed"}
 	trustRefuseLabels = []string{"no,exit"}
