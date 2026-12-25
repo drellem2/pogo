@@ -419,6 +419,8 @@ var TrustDialogTimeout = agent.DefaultNudgeProfile.InitialNudgeTimeout
 //     all, and neither does a highlighted refusing row whose partner is
 //     unrecognised. The wording is logged once and the dialog stays held as a
 //     pre-composer gate, so nothing else in pogo types into it (mg-6afd8);
+//   - sends nothing, whatever the rows say, when the agent's folder is the home
+//     folder or holds it (holdsHome);
 //   - waits for the composer: after Enter the watch continues until the
 //     composer is up. An exit in that window is trustWatchRefused — distinct
 //     and loud, never folded into confirmed or drift.
@@ -505,8 +507,12 @@ func watchForTrustDialog(a *agent.Agent, budget, poll time.Duration) {
 		// Already reported when the prompt was first seen; not a drift sample.
 	case trustWatchTrustGate:
 		// The registry reports the withheld kickoff (agent_held_at_gate).
+		remedy := TrustDialogRemedy
+		if a.PreComposerGate() == HomeFolderGateName {
+			remedy = HomeFolderRemedy
+		}
 		log.Printf("agent %s: Claude Code is still stopped at its workspace trust dialog after %s and pogo did not "+
-			"answer it; the agent has taken no prompt. Remedy: %s", a.Name, budget, TrustDialogRemedy)
+			"answer it; the agent has taken no prompt. Remedy: %s", a.Name, budget, remedy)
 	}
 }
 
@@ -659,6 +665,9 @@ func trustDialogWatch(a *agent.Agent, budget, poll time.Duration, now func() tim
 	// trustGateSeen: the trust dialog was on screen. Until the hook answers it,
 	// a spent budget is trustWatchTrustGate.
 	trustGateSeen := false
+	// inHome: the dialog is about the home folder, or one that holds it. No row
+	// is answered there.
+	inHome := holdsHome(a.Dir)
 	// partner is the unrecognised row last read beside the refusing one, and
 	// partnerTicks how many polls in a row have read it.
 	partner, partnerTicks := "", 0
@@ -710,6 +719,15 @@ func trustDialogWatch(a *agent.Agent, budget, poll time.Duration, now func() tim
 			// initial nudge's budget is the same length, and a hold set then
 			// would race the keystroke it exists to stop.
 			trustGateSeen = true
+			if inHome {
+				a.HoldAtPreComposerGate(HomeFolderGateName)
+				if !failClosedLogged {
+					failClosedLogged = true
+					log.Printf("agent %s: the trust dialog is about %q, which is the home folder or holds it (or could not be checked) — "+
+						"sending nothing. Remedy: %s", a.Name, a.Dir, HomeFolderRemedy)
+				}
+				continue
+			}
 			a.HoldAtPreComposerGate(TrustDialogGateName)
 			row, label, move := highlightedTrustRow(output)
 			switch row {

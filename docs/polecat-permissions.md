@@ -37,6 +37,7 @@ The second row is the wider grant, and polecats run in linked worktrees, so it i
 
 pogo does not accept, and leaves for you to answer:
 
+- **Any row at all when the agent's own folder is your home folder, or a folder that holds it** (such as `/`), symlinks followed. Claude Code draws the ordinary "Yes, I trust this folder" there, so the label is not enough to tell. The agent is held and reported at the "home folder trust dialog". Start it in a folder of its own: answering by hand does not last, because Yes in the home folder covers one session only (2.1.358, mg-b8180).
 - **"Yes, I trust this repository"**, which Claude Code 2.1.358 draws in a linked worktree under the title "Trust this repository?". It looks like the second row reworded, but the sentence that spelled out the grant is gone, and nobody has approved the new label. So on 2.1.358 **the first polecat in a repository you have not trusted is held and reported** until you apply the [remedy](#when-pogo-does-not-answer-the-trust-dialog) (mg-b8180).
 - **A repository that is your home folder** (dotfiles kept in git at `$HOME`). Claude Code draws the *same* row, "Yes, I trust this folder and its repository", but the text above it says yes "trusts every folder in it". The hook therefore accepts that row only while the "trusts that whole repository" sentence quoted above is on screen, word for word. Claude Code 2.1.358 draws a row of its own there, "Yes, I trust this repository and my home folder", which is not accepted either.
 - **Any other row**, such as "Yes, trust every listed worktree".

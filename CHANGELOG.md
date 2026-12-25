@@ -78,7 +78,10 @@ is the curated, human-readable summary kept in sync at each release cut.
   where polecats run, 2.1.358 asks "Trust this repository?" with a new accept
   row, "Yes, I trust this repository". pogo does not accept that row: the agent
   is held and reported as stopped at the trust dialog, with the remedy. Trusting
-  the repository once by hand covers its worktrees.
+  the repository once by hand covers its worktrees. When the agent's own folder
+  is the home folder, or a folder that holds it, pogo now sends no key at the
+  trust dialog whatever its row says, and reports the agent with the advice to
+  start it in a folder of its own.
 
 ## [0.14.0] - 2026-12-12
 

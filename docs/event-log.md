@@ -2240,7 +2240,7 @@ An agent's harness is stopped at a screen it draws before its composer, pogo wil
 - **Required envelope:** `schema_version`, `timestamp`, `event_type`, `agent` (`cat-<name>` / `crew-<name>`), `details`
 - **Optional envelope:** `work_item_id`, `repo`
 - **`details` fields:**
-  - `gate` (string, required): `"workspace trust dialog"` or `"Detected a custom API key"`
+  - `gate` (string, required): `"workspace trust dialog"`, `"home folder trust dialog"`, `"Detected a custom API key"`, or `"confirmation dialog"` for a dialog pogo has no name for
   - `provider` (string, required): harness provider id
   - `last_output` (string, required): ANSI-stripped tail of the PTY ring, ~512 bytes, showing the screen's rows
 
