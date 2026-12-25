@@ -66,6 +66,9 @@ func TestEarlyExitNoticeAtAGateNamesTheRemedy(t *testing.T) {
 }
 
 func TestGateHeldNotice(t *testing.T) {
+	if _, body := gateHeldNotice("a", "", claude.HomeFolderGateName, "/", ""); !strings.Contains(body, claude.HomeFolderRemedy) {
+		t.Errorf("the home folder notice does not carry its remedy:\n%s", body)
+	}
 	subject, body := gateHeldNotice("823d5", "mg-823d5", claude.TrustDialogGateName, "/src/repo", "❯ No, exit")
 	if !strings.Contains(subject, "823d5") || !strings.Contains(subject, claude.TrustDialogGateName) {
 		t.Errorf("subject %q does not name the agent and the dialog", subject)

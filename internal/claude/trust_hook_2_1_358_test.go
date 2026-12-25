@@ -143,3 +143,103 @@ func TestTrustTitleMatchesAWholeRow(t *testing.T) {
 		t.Errorf("gate over a composer = %q, want none", g)
 	}
 }
+
+// TestHomeFolderGetsNoKey: the same dialog and the same approved row, but the
+// agent runs in the home folder, a parent of it, or a symlink to it. The last
+// case is the positive control: a folder inside home is answered.
+func TestHomeFolderGetsNoKey(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		home func(t *testing.T, dir string) string // $HOME, given the agent's folder
+		held bool
+	}{
+		{"home", func(_ *testing.T, dir string) string { return dir }, true},
+		{"home-parent", func(t *testing.T, dir string) string { return mkdir(t, dir, "u", "me") }, true},
+		// The agent's folder and $HOME are two names for one folder.
+		{"home-symlink", func(t *testing.T, dir string) string { return symlinkTo(t, dir) }, true},
+		{"home-child", func(_ *testing.T, dir string) string { return filepath.Dir(dir) }, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			a := spawnCaptured(t, tt.name, capture(t, "dialog_trust"))
+			t.Setenv("HOME", tt.home(t, a.Dir))
+			budget := 15 * time.Second
+			if tt.held {
+				budget = 2 * time.Second
+			}
+			outcome := runWatch(t, a, budget)
+			out := ptyText(a)
+			if !tt.held {
+				if outcome != trustWatchConfirmed || !strings.Contains(out, fixtureAccepted) {
+					t.Fatalf("outcome = %v, want the dialog accepted; PTY:\n%s", outcome, out)
+				}
+				return
+			}
+			if strings.Contains(out, fixtureGotKey) {
+				t.Errorf("the hook sent a key; PTY:\n%s", out)
+			}
+			if outcome != trustWatchTrustGate {
+				t.Errorf("outcome = %v, want %v", outcome, trustWatchTrustGate)
+			}
+			if g := a.HeldGate(); g != HomeFolderGateName {
+				t.Errorf("HeldGate = %q, want %q", g, HomeFolderGateName)
+			}
+			if n := strings.Count(logs.String(), HomeFolderRemedy); n != 1 {
+				t.Errorf("the remedy was logged %d times, want once:\n%s", n, logs.String())
+			}
+		})
+	}
+}
+
+func TestHoldsHome(t *testing.T) {
+	root := t.TempDir()
+	home := mkdir(t, root, "users", "me")
+	project := mkdir(t, home, "project")
+	sibling := mkdir(t, root, "users", "me2")
+	t.Setenv("HOME", home)
+	for dir, want := range map[string]bool{
+		home:                           true,
+		home + "/":                     true,
+		filepath.Dir(home):             true,
+		"/":                            true,
+		symlinkTo(t, home):             true,
+		symlinkTo(t, root):             true,
+		filepath.Join(root, "missing"): true, // cannot tell
+		project:                        false,
+		symlinkTo(t, project):          false,
+		sibling:                        false,
+	} {
+		if got := holdsHome(dir); got != want {
+			t.Errorf("holdsHome(%q) = %v, want %v", dir, got, want)
+		}
+	}
+
+	link := symlinkTo(t, home)
+	t.Setenv("HOME", link)
+	for _, dir := range []string{home, link, filepath.Dir(home), filepath.Dir(link)} {
+		if !holdsHome(dir) {
+			t.Errorf("with HOME a symlink, holdsHome(%q) = false", dir)
+		}
+	}
+	if holdsHome(project) {
+		t.Error("with HOME a symlink, a folder inside it was refused")
+	}
+}
+
+func mkdir(t *testing.T, elem ...string) string {
+	t.Helper()
+	dir := filepath.Join(elem...)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func symlinkTo(t *testing.T, dir string) string {
+	t.Helper()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	return link
+}

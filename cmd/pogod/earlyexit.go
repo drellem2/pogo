@@ -69,6 +69,8 @@ func gateRemedy(gate string) string {
 	switch gate {
 	case claude.TrustDialogGateName:
 		return claude.TrustDialogRemedy
+	case claude.HomeFolderGateName:
+		return claude.HomeFolderRemedy
 	case claude.APIKeyGateName:
 		return claude.APIKeyApprovalRemedy
 	}

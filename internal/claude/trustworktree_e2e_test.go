@@ -42,8 +42,9 @@ func TestClaudeTrustDialogIsAnsweredLive(t *testing.T) {
 	// The end of the dialog's footer, so the rows above it are already drawn.
 	const footer = "to cancel"
 
-	// answered: pogo accepts the row. The others are held, because nobody has
-	// approved those grants (trustAcceptLabels).
+	// answered: pogo accepts the row. The others are held: nobody has approved
+	// those rows (trustAcceptLabels), and the home folder is refused whatever its
+	// row says (holdsHome).
 	for _, tt := range []struct {
 		name, title, row string
 		answered         bool
@@ -59,6 +60,8 @@ func TestClaudeTrustDialogIsAnsweredLive(t *testing.T) {
 				}
 				return dir
 			}},
+		{"the home folder", "Trust this folder?", labelYes, false,
+			func(home string) string { return home }},
 		{"linked worktree", "Trust this repository?", "Yes, I trust this repository", false,
 			func(home string) string { return untrustedRepo(t, home, true) }},
 		{"worktree of the home folder", "Trust this repository and your home folder?",
