@@ -4534,6 +4534,10 @@ polecat directories under ~/.pogo/polecats — dirs left behind with files but
 no .git when a polecat's exit teardown never ran (e.g. pogod died mid-polecat,
 gh #31). The submit-time worktree unlink that used to strand these was removed
 (gh #88), so these are now legacy leftovers rather than a still-active leak.
+Such a directory is KEPT and reported when its top level holds a dot directory
+that is not a known tool folder (.github, .claude and the like): it may be a
+checkout made with another version control tool, whose edits pogo cannot see.
+--force does NOT apply to it. Rescue what matters, then delete it by hand.
 
 A reclaimed polecat's harness session temp dir (Claude Code's
 ${CLAUDE_CODE_TMPDIR:-/tmp}/claude-<uid>/<slug-of-workdir>) is deleted with its
@@ -4726,7 +4730,7 @@ parseable document while a human can still watch the scan move.`,
 	cmdGC.Flags().StringVar(&gcRepo, "repo", ".", "git repository to garbage-collect")
 	cmdGC.Flags().BoolVar(&gcApply, "apply", false, "actually delete (default: dry run)")
 	cmdGC.Flags().BoolVar(&gcForce, "force", false,
-		"also reclaim worktrees holding uncommitted work (DISCARDS that work; never applies to ~/.pogo/agents folders)")
+		"also reclaim worktrees holding uncommitted work (DISCARDS that work; never applies to ~/.pogo/agents folders or to directories with no .git)")
 	cmdGC.Flags().BoolVar(&gcListPreserved, "list-preserved", false,
 		"list the retained worktrees across all repos and what is in them; change nothing "+
 			"(streams as it scans; progress on stderr)")

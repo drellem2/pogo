@@ -669,14 +669,17 @@ func sweepOrphanDirs(opts Options, tickets TicketIndex, registered map[string]bo
 			continue
 		}
 		action := WorktreeAction{Path: path, Owner: name, Branch: branch, Reason: "orphan dir, owner's ticket " + state.String()}
-		// No WorktreeDirty guard here, unlike phase 1 (mg-ee02) — and that is
-		// the answer, not an oversight. WorktreeDirty shells out to `git -C
-		// <path> status`, and an orphan dir has no .git by construction (that
-		// is what makes it an orphan and what got it past the check above), so
-		// the call can only ever fail. There is no index and no HEAD to
-		// compare these files against: "uncommitted" is not a property this
-		// directory has. What it holds is unclassifiable leftovers, and the
-		// only signal available about them is the owner's concluded ticket.
+		// WorktreeDirty cannot answer here as it does in phase 1 (mg-ee02): with
+		// no .git there is no index or HEAD to compare the files against. But
+		// the folder may be a checkout made with another tool, edits and all, so
+		// one that shows a sign of that is kept (mg-6b4ad). opts.Force is not
+		// consulted, for the reason sweepAgentDirs gives.
+		if work := orphanDirWork(path); work != "" {
+			action.Reason += ", but " + work + " — rescue what matters, then delete the folder by hand"
+			res.WorktreesKept = append(res.WorktreesKept, action)
+			opts.logf("kept orphan dir %s", action.String())
+			continue
+		}
 		if opts.DryRun {
 			opts.logf("would remove orphan dir %s", action.String())
 		} else {

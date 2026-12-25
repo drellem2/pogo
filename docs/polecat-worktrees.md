@@ -155,8 +155,15 @@ mg-ee02 added a `WorktreeDirty` check to phase 1 only, and phase 1b still
 out to `git -C <path> status`, and an orphan dir has no `.git` by construction —
 that is what makes it an orphan and what gets it past the still-linked check.
 There is no index and no HEAD to compare its files against, so "uncommitted" is
-not a property the directory has. The owner's concluded ticket is the only
-signal available about the leftovers.
+not a property the directory has.
+
+It may still be a checkout made with another version control tool, with edits in
+it. So phase 1b looks at the top level first (`orphanDirWork`, mg-6b4ad). It
+keeps and reports the folder when it finds a dot directory that is not on a short
+list of known tool folders (`knownToolDirs`), or when the folder cannot be
+listed. `--force` does not override this: rescue what matters, then delete the
+folder by hand. A folder with no such sign is removed on the owner's concluded
+ticket alone.
 
 ## The folders of `--no-worktree` polecats
 

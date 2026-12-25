@@ -45,6 +45,16 @@ is the curated, human-readable summary kept in sync at each release cut.
   **pogod does this on its own after the upgrade**; run `pogo gc` first to see
   the list, or set `[gitgc] enabled = false`.
 
+### Fixed
+
+- **`pogo gc` and pogod's sweep no longer delete a finished polecat's folder that
+  may be another version control tool's checkout (mg-6b4ad).** A folder under
+  `~/.pogo/polecats` with no `.git` was removed as a plain leftover once its work
+  item was done or archived, along with any uncommitted edits. It is now kept,
+  and reported with the reason, when its top level cannot be read or holds a dot
+  directory that is not a known tool folder (`.github`, `.claude` and the like).
+  `--force` does not apply to such a folder. Plain leftovers are still removed.
+
 ## [0.14.0] - 2026-12-12
 
 ### Added
