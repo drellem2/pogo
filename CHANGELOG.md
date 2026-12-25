@@ -70,6 +70,16 @@ is the curated, human-readable summary kept in sync at each release cut.
   `midsession_wedge_lost`. Harnesses other than Claude Code have no screen reader
   yet, so the detector only mails for them.
 
+- **pogo answers Claude Code 2.1.358's "Trust this folder?" dialog (mg-b8180).**
+  2.1.358 dropped the "Quick safety check" wording the trust hook looked for, so
+  an agent started in an untrusted folder or plain repository was held at the
+  dialog. The hook now knows the new titles and moves off the default "No, exit"
+  to "Yes, I trust this folder" before it presses Enter. In a linked worktree,
+  where polecats run, 2.1.358 asks "Trust this repository?" with a new accept
+  row, "Yes, I trust this repository". pogo does not accept that row: the agent
+  is held and reported as stopped at the trust dialog, with the remedy. Trusting
+  the repository once by hand covers its worktrees.
+
 ## [0.14.0] - 2026-12-12
 
 ### Added

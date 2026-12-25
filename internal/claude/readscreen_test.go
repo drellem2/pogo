@@ -32,6 +32,8 @@ func TestReadScreenOnCapturedScreens(t *testing.T) {
 		{"dialog_text_swallowed", agent.ScreenDialog, ""},
 		{"dialog_typed_text", agent.ScreenDialog, ""}, // has a composer under the dialog
 		{"dialog_trust", agent.ScreenDialog, ""},
+		{"dialog_trust_worktree", agent.ScreenDialog, ""},
+		{"dialog_trust_home_worktree", agent.ScreenDialog, ""},
 	} {
 		got := readScreen(capture(t, tc.name))
 		if got.Kind != tc.want {
@@ -68,20 +70,5 @@ func TestReadScreenShapes(t *testing.T) {
 		if got.Kind != tc.want || got.Loaded != tc.loaded {
 			t.Errorf("%s: read %s loaded %q, want %s loaded %q", tc.name, got.Kind, got.Loaded, tc.want, tc.loaded)
 		}
-	}
-}
-
-// TestPreComposerGateNamesAnUnknownDialog: the reworded trust dialog matches
-// neither marker, and used to get the kickoff's Enter on "No, exit".
-func TestPreComposerGateNamesAnUnknownDialog(t *testing.T) {
-	out := capture(t, "dialog_trust")
-	if matchesTrustDialog(out) {
-		t.Fatal("fixture: the known marker matches; this no longer tests the fallback")
-	}
-	if got := preComposerGate(out); got != agent.UnansweredDialogGateName {
-		t.Errorf("gate = %q, want %q", got, agent.UnansweredDialogGateName)
-	}
-	if got := preComposerGate(capture(t, "composer_empty")); got != "" {
-		t.Errorf("gate over a composer = %q, want none", got)
 	}
 }

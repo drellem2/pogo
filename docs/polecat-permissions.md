@@ -21,7 +21,7 @@ The agent harness is selected by a first-class `agent.Provider` value (see `docs
 
 ### Why two mechanisms?
 
-The `--dangerously-skip-permissions` flag does **not** suppress the workspace trust dialog ("Quick safety check: Is this a project you created or one you trust?"). This dialog is a separate security boundary in Claude Code that runs before the permission mode takes effect.
+The `--dangerously-skip-permissions` flag does **not** suppress the workspace trust dialog ("Quick safety check: Is this a project you created or one you trust?"; since Claude Code 2.1.358, "Trust this folder?" or "Trust this repository?"). This dialog is a separate security boundary in Claude Code that runs before the permission mode takes effect.
 
 ### What the auto-accept grants
 
@@ -29,15 +29,16 @@ pogo accepts these rows and no others. Labels are compared whole, never by prefi
 
 | Row | Drawn in | What Yes trusts |
 |-----|----------|-----------------|
-| "Yes, I trust this folder" | an ordinary repository or directory | that folder |
-| "Yes, I trust this folder and its repository" | a linked git worktree, since Claude Code 2.1.348 at the latest | **the whole repository the worktree belongs to** |
+| "Yes, I trust this folder" | an ordinary repository, or a directory with no repository | that folder |
+| "Yes, I trust this folder and its repository" | a linked git worktree, on Claude Code 2.1.348 (2.1.358 words it differently, see below) | **the whole repository the worktree belongs to** |
 | "Yes, proceed" | earlier releases | that folder |
 
-The second row is the wider grant, and polecats run in linked worktrees, so it is the one they meet. The dialog says yes "trusts that whole repository, including anything added there later, and its settings can run commands". So **dispatching the first polecat into a repository trusts that repository in Claude Code**, for your own sessions in it too: its checked-in Claude Code settings, hooks included, can run commands, and so can any that are merged later. Do not dispatch a polecat into a repository you would not trust by hand. Daniel approved this exact wording on 2026-12-16 (drellem2/pogo#314, mg-acd33).
+The second row is the wider grant, and polecats run in linked worktrees, so it is the one they met on 2.1.348. The dialog says yes "trusts that whole repository, including anything added there later, and its settings can run commands". So **dispatching the first polecat into a repository trusts that repository in Claude Code**, for your own sessions in it too: its checked-in Claude Code settings, hooks included, can run commands, and so can any that are merged later. Do not dispatch a polecat into a repository you would not trust by hand. Daniel approved this exact wording on 2026-12-16 (drellem2/pogo#314, mg-acd33).
 
 pogo does not accept, and leaves for you to answer:
 
-- **A repository that is your home folder** (dotfiles kept in git at `$HOME`). Claude Code draws the *same* row, "Yes, I trust this folder and its repository", but the text above it says yes "trusts every folder in it". The hook therefore accepts that row only while the "trusts that whole repository" sentence quoted above is on screen, word for word.
+- **"Yes, I trust this repository"**, which Claude Code 2.1.358 draws in a linked worktree under the title "Trust this repository?". It looks like the second row reworded, but the sentence that spelled out the grant is gone, and nobody has approved the new label. So on 2.1.358 **the first polecat in a repository you have not trusted is held and reported** until you apply the [remedy](#when-pogo-does-not-answer-the-trust-dialog) (mg-b8180).
+- **A repository that is your home folder** (dotfiles kept in git at `$HOME`). Claude Code draws the *same* row, "Yes, I trust this folder and its repository", but the text above it says yes "trusts every folder in it". The hook therefore accepts that row only while the "trusts that whole repository" sentence quoted above is on screen, word for word. Claude Code 2.1.358 draws a row of its own there, "Yes, I trust this repository and my home folder", which is not accepted either.
 - **Any other row**, such as "Yes, trust every listed worktree".
 
 The live check is opt-in and uses throwaway repositories in a sandbox HOME, with no login and no model turn: `POGO_CLAUDE_TRUST_E2E=1 go test ./internal/claude/ -run TestClaudeTrustDialogIsAnsweredLive -v`. Run it after upgrading Claude Code; it fails if a row is reworded.
@@ -52,7 +53,7 @@ While the dialog is on screen and unanswered, pogo types nothing into it (mg-6af
 - **Logged once:** the unrecognised row's text, after it has been on screen unchanged for two seconds.
 - **Reported:** when the kickoff is withheld, pogod emits `agent_held_at_gate` and mails the coordinator with the remedy. `pogo agent diagnose` reports `held_at_gate`, and `pogo status` and `pogo agent list` mark the agent. If the session exits at the dialog, the early-exit mail names it too.
 
-**Remedy:** run `claude` once by hand in the source repository, choose Yes if you trust it, and quit. Then stop the held agent and re-dispatch. Trusting a repository also covers its linked worktrees (measured on 2.1.348), so this is needed once per repository.
+**Remedy:** run `claude` once by hand in the source repository, choose Yes if you trust it, and quit. Then stop the held agent and re-dispatch. Trusting a repository also covers its linked worktrees (measured on 2.1.348 and 2.1.358), so this is needed once per repository.
 
 The same rule covers dialogs in the middle of a session, such as the "Do you want to proceed?" that Claude Code 2.1.358 raises for some shell commands even with `--dangerously-skip-permissions`. pogo types neither text nor a return at one, and mails the coordinator if it stands still for five minutes ([mid-session wedge](CONFIGURATION.md#the-mid-session-wedge-detector-midsession_wedge)). A dialog before the composer whose wording pogo does not know is held and reported as a "confirmation dialog".
 
