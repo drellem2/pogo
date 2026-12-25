@@ -75,6 +75,9 @@ var Provider = agent.Provider{
 	// The screens a blind Enter would answer; asked right before pogo types.
 	PreComposerGate: preComposerGate,
 
+	// Composer or dialog? Asked before every Enter pogo presses by itself.
+	ReadScreen: readScreen,
+
 	// PTYSize nil — Claude uses pogo's default 200×50 winsize.
 
 	// Claude Code keeps a per-project auto-memory index at

@@ -67,7 +67,7 @@ func TestQueuedNudgeIsRecordedForAMidTurnDelivery(t *testing.T) {
 // agent's record. The watcher holds these across ticks.
 func TestQueuedNudgeIsCopiedOut(t *testing.T) {
 	a := &Agent{}
-	a.noteQueuedNudge(4)
+	a.noteQueuedNudge(4, "x")
 	q := a.QueuedNudge()
 	if q == nil {
 		t.Fatal("no record")
@@ -92,7 +92,7 @@ func TestConfirmedDeliveryDischargesTheRecord(t *testing.T) {
 	a, _ := spawnWithReceipt(t, reg, "queued-clear", idleSubmitHarness)
 	waitUntilIdle(t, a, 5*time.Second)
 
-	a.noteQueuedNudge(0)
+	a.noteQueuedNudge(0, "x")
 	if a.QueuedNudge() == nil {
 		t.Fatal("record did not take")
 	}

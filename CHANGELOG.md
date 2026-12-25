@@ -55,6 +55,21 @@ is the curated, human-readable summary kept in sync at each release cut.
   directory that is not a known tool folder (`.github`, `.claude` and the like).
   `--force` does not apply to such a folder. Plain leftovers are still removed.
 
+- **pogod no longer presses Enter at a confirmation dialog (mg-58386).** The
+  mid-session wedge detector sent a bare return without looking at the screen,
+  and on Claude Code 2.1.358 that return approved a waiting shell command. The
+  harness asks about some commands even with `--dangerously-skip-permissions`.
+  Now a return pogod sends by itself, there, in the confirmed nudge's second step
+  and in start-verify, goes only to a screen that shows a composer. Nudge text is
+  withheld from a dialog too: typed there it could vanish, and it cancelled the
+  harness's own two-minute refusal. `--immediate` still types.
+  The detector mails the coordinator the screen instead. With an empty composer
+  it types nothing, and if the nudge text is not in the session transcript its
+  mail quotes the text as probably lost; it no longer claims an unsubmitted
+  instruction that is not there. New events: `midsession_wedge_withheld` and
+  `midsession_wedge_lost`. Harnesses other than Claude Code have no screen reader
+  yet, so the detector only mails for them.
+
 ## [0.14.0] - 2026-12-12
 
 ### Added

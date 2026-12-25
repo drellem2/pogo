@@ -25,7 +25,7 @@ import (
 // This is a model of the cursor, not a terminal emulator, and it only has to be
 // good enough to answer "which row carries the ❯". It handles what Ink emits
 // for this dialog — printable runes, CR, LF, BS, and the CSI cursor moves
-// A/B/C/D/E/F/G plus K (erase in line) — and skips every other escape. It does
+// A/B/C/D/E/F/G plus K (erase in line) and J (erase in display) — and skips every other escape. It does
 // not scroll: rows only accumulate downwards, which is what a relative-move
 // renderer looks like once the scrolled-off top is kept instead of dropped. An
 // absolute row move (CSI H) is taken relative to the first byte replayed, which
@@ -80,6 +80,25 @@ func (s *screen) eraseLine(mode int) {
 		}
 	case 2:
 		delete(s.rows, s.row)
+	}
+}
+
+// eraseDisplay models CSI J: 0 clears from the cursor down, 2 and 3 clear
+// everything, which is how a resize redraw starts. After a full clear the model
+// starts over at the cursor, so nothing drawn before can be read as on screen.
+func (s *screen) eraseDisplay(mode int) {
+	switch mode {
+	case 0:
+		s.eraseLine(0)
+		for r := range s.rows {
+			if r > s.row {
+				delete(s.rows, r)
+			}
+		}
+		s.maxRow = s.row
+	case 2, 3:
+		s.rows = map[int][]rune{}
+		s.minRow, s.maxRow = s.row, s.row
 	}
 }
 
@@ -206,6 +225,8 @@ func (s *screen) csi(b []byte, j int) int {
 		}
 	case 'K':
 		s.eraseLine(n(0, 0))
+	case 'J':
+		s.eraseDisplay(n(0, 0))
 	}
 	s.touch()
 	return end

@@ -54,6 +54,8 @@ While the dialog is on screen and unanswered, pogo types nothing into it (mg-6af
 
 **Remedy:** run `claude` once by hand in the source repository, choose Yes if you trust it, and quit. Then stop the held agent and re-dispatch. Trusting a repository also covers its linked worktrees (measured on 2.1.348), so this is needed once per repository.
 
+The same rule covers dialogs in the middle of a session, such as the "Do you want to proceed?" that Claude Code 2.1.358 raises for some shell commands even with `--dangerously-skip-permissions`. pogo types neither text nor a return at one, and mails the coordinator if it stands still for five minutes ([mid-session wedge](CONFIGURATION.md#the-mid-session-wedge-detector-midsession_wedge)). A dialog before the composer whose wording pogo does not know is held and reported as a "confirmation dialog".
+
 Since Claude Code 2.1.270 the dialog's highlighted default is "No, exit", so the hook must select "Yes" by label rather than press a bare Enter — see mg-f394 in the changelog for the details.
 
 ### First-run login (drellem2/pogo#173)

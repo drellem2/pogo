@@ -303,7 +303,7 @@ func (a *Agent) NudgeWithModeCorrelated(msg string, mode NudgeMode, timeout time
 		if !a.hasReceiptSignal() {
 			mode = NudgeWaitIdle
 		} else if a.heldAtGate("nudge") {
-			return fmt.Errorf("harness parked on the %q screen; nudge withheld: %w", a.HeldGate(), ErrNudgeNotWritten)
+			return fmt.Errorf("harness parked on the %q screen; nudge withheld: %w", a.BlockingScreen(), ErrNudgeNotWritten)
 		} else {
 			return a.deliverConfirmed(msg, timeout, corr)
 		}
@@ -326,7 +326,7 @@ func (a *Agent) NudgeWithModeCorrelated(msg string, mode NudgeMode, timeout time
 			// good). Withhold it, and record no drift sample: the sentinel
 			// did not go stale, a known screen held the composer back.
 			if !seen && a.heldAtGate("initial nudge") {
-				return fmt.Errorf("harness parked on the %q screen; initial nudge withheld: %w", a.HeldGate(), ErrNudgeNotWritten)
+				return fmt.Errorf("harness parked on the %q screen; initial nudge withheld: %w", a.BlockingScreen(), ErrNudgeNotWritten)
 			}
 			// Deadline hit. Deliver best-effort rather than dropping the
 			// initial nudge — see WaitForReady's contract. Log what we saw so
@@ -357,6 +357,11 @@ func (a *Agent) NudgeWithModeCorrelated(msg string, mode NudgeMode, timeout time
 		// A per-spawn log line was invisible for the whole #76 episode; this
 		// turns a fleet-wide run of misses into one loud alert (mg-ce4c).
 		RecordInitialNudgeReady(a.ProviderID(), a.nudge.PromptReadySentinel, seen)
+
+		// A composer once seen does not rule out a dialog now.
+		if a.heldAtGate("initial nudge") {
+			return fmt.Errorf("harness parked on the %q screen; initial nudge withheld: %w", a.BlockingScreen(), ErrNudgeNotWritten)
+		}
 
 		// The ready gate proves the composer rendered; it does not prove the
 		// kickoff landed. Orc measured Claude still losing input a second after
@@ -396,7 +401,7 @@ func (a *Agent) NudgeWithModeCorrelated(msg string, mode NudgeMode, timeout time
 	}
 	// A dialog is idle by nature, so quiescence is no protection from one.
 	if a.heldAtGate("nudge") {
-		return fmt.Errorf("harness parked on the %q screen; nudge withheld: %w", a.HeldGate(), ErrNudgeNotWritten)
+		return fmt.Errorf("harness parked on the %q screen; nudge withheld: %w", a.BlockingScreen(), ErrNudgeNotWritten)
 	}
 
 	if err := a.Nudge(msg); err != nil {
@@ -483,9 +488,11 @@ func (a *Agent) awaitSubmit(before int, window time.Duration) (int, bool) {
 //  1. The message. If a receipt arrives, done — the overwhelmingly common case,
 //     and one that costs nothing extra.
 //  2. A BARE RETURN. The measured failure is not usually a lost message; it is
-//     a lost submit, leaving the text sitting unsent in the composer. A return
-//     carries no content, so it submits whatever is loaded and CANNOT duplicate
-//     anything. That is why it goes first.
+//     a lost submit, leaving the text sitting unsent in the composer. Into a
+//     composer, a return submits whatever is loaded and CANNOT duplicate
+//     anything. That is why it goes first. Into a dialog it is an answer, so it
+//     goes only to a screen that shows a composer (screen.go); on any other
+//     screen the escalation ends here, unconfirmed.
 //  3. The message again — only now, when a bare return has proved there was
 //     nothing loaded to submit.
 //  4. Refuse. Return ErrNudgeUnconfirmed instead of a success nobody can check.
@@ -533,7 +540,7 @@ func (a *Agent) deliverConfirmed(msg string, timeout time.Duration, corr string)
 		// is the right call at delivery time and it leaves a prompt sitting in
 		// a working agent's composer with nothing watching whether the turn's
 		// end ever drains it — mg-5246's mid-session wedge. See queuednudge.go.
-		a.noteQueuedNudge(before)
+		a.noteQueuedNudge(before, msg)
 		emitNudgeUnconfirmed(a, msg, "queued", corr)
 		return fmt.Errorf("nudge to %q: written to a harness that was mid-turn, which "+
 			"emits no submission receipt for such a prompt (%s); pogod can neither "+
@@ -542,8 +549,15 @@ func (a *Agent) deliverConfirmed(msg string, timeout time.Duration, corr string)
 			a.Name, step, ErrNudgeQueued)
 	}
 
-	// Step 2: bare return. Submits loaded-but-unsent text; carries no content,
-	// so it cannot duplicate an already-delivered message.
+	// Step 2: bare return. Submits loaded-but-unsent text, and cannot duplicate
+	// an already-delivered message. Not without a composer to press it in: then
+	// step 3 is off too, since it would type at the same screen.
+	if a.enterWithheld("bare return after an unconfirmed nudge") {
+		emitNudgeUnconfirmed(a, msg, "refused", corr)
+		return fmt.Errorf("nudge to %q: no submission receipt within %s, and its screen "+
+			"does not show a composer, so nothing more was typed: %w",
+			a.Name, step, ErrNudgeUnconfirmed)
+	}
 	log.Printf("agent %s: no submission receipt for nudge after %s; sending a bare return",
 		a.Name, step)
 	if err := a.Nudge(""); err != nil {
@@ -555,6 +569,11 @@ func (a *Agent) deliverConfirmed(msg string, timeout time.Duration, corr string)
 	}
 
 	// Step 3: the message again. The bare return proved nothing was loaded.
+	if a.heldAtGate("resend") {
+		emitNudgeUnconfirmed(a, msg, "refused", corr)
+		return fmt.Errorf("nudge to %q: no submission receipt, and it now shows a %s: %w",
+			a.Name, a.BlockingScreen(), ErrNudgeUnconfirmed)
+	}
 	log.Printf("agent %s: bare return submitted nothing; resending the message", a.Name)
 	if err := a.Nudge(msg); err != nil {
 		return fmt.Errorf("resend to %q: %w", a.Name, err)

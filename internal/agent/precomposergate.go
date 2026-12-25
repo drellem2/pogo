@@ -97,7 +97,7 @@ func (a *Agent) HeldGate() string {
 // heldAtGate reports whether a blind delivery must stand down, and logs why, so
 // a withheld keystroke is never silent.
 func (a *Agent) heldAtGate(what string) bool {
-	gate := a.HeldGate()
+	gate := a.BlockingScreen()
 	if gate == "" {
 		return false
 	}

@@ -1247,8 +1247,8 @@ func wakeConditionAddressee(name, message string) error {
 	if a == nil {
 		return fmt.Errorf("agent %s is not running", name)
 	}
-	// Nudge types unconditionally; a trust dialog would take it as an answer.
-	if gate := a.HeldGate(); gate != "" {
+	// Nudge types unconditionally; a dialog could take it as an answer.
+	if gate := a.BlockingScreen(); gate != "" {
 		return fmt.Errorf("agent %s is stopped at the %q screen; wake withheld", name, gate)
 	}
 	return a.Nudge(message)
@@ -3220,9 +3220,10 @@ Flags:
 	// satisfied long before this failure begins.
 	//
 	// ACTING, and the narrowest action in this file. The one payload it sends is
-	// a BARE RETURN — no content, so it submits whatever is loaded and cannot
-	// duplicate anything, which is exactly why deliverConfirmed puts a bare
-	// return FIRST in its own escalation. Attempts are bounded per owed submit;
+	// a BARE RETURN, and only into a composer that holds text, where it submits
+	// that text and cannot duplicate anything. At a dialog Enter is an answer, so
+	// there, and on any screen it does not recognise, it types nothing and mails
+	// (mg-58386). Attempts are bounded per owed submit;
 	// spent, it mails and stops. It cannot restart, stop, re-dispatch or mark
 	// anything.
 	//
@@ -3239,6 +3240,8 @@ Flags:
 			Enabled:       true,
 			Source:        midsessionwedge.RegistrySource(agentRegistry),
 			Submits:       midsessionwedge.RegistrySubmits(agentRegistry),
+			Screen:        midsessionwedge.RegistryScreen(agentRegistry),
+			Transcript:    midsessionwedge.RegistryTranscript(agentRegistry, homeDir()),
 			Worktree:      midsessionwedge.RegistryWorktree(agentRegistry),
 			Mail:          alerts.Transport,
 			NotifyTo:      notifyTo,

@@ -986,7 +986,7 @@ them.
   - `mode` (string, required): always `"confirm"`
   - `outcome` (string, required):
     - `"queued"` — written to a harness that was **mid-turn**. Claude Code takes such a prompt and acts on it but fires no `UserPromptSubmit` for it, so the receipt cannot move: pogod can neither confirm nor deny, and does not retry (a resend would deliver the instruction twice). The scheduler deliberately withholds its mail fallback for this outcome alone. See `docs/investigations/confirmed-nudge-delivery-2026-07-29.md`.
-    - `"refused"` — the full escalation ran (the message, a bare return, the message again) and the harness recorded nothing. **Nobody received it.** This is the outcome that used to be reported as success.
+    - `"refused"` — the full escalation ran (the message, a bare return, the message again) and the harness recorded nothing. **Nobody received it.** This is the outcome that used to be reported as success. Also logged when the escalation stopped after the message because the screen did not show a composer: a bare return there could answer a dialog.
     - `"mangled"` — the harness DID submit a prompt, but its receipt excerpt is recognisably this message with one end missing (mg-8a70). The measured case is Claude Code 2.1.283 receiving a >1022-byte nudge in two reads and submitting only the last ~120 characters; 128 of 257 polecat mail-check fires on 2026-09-26/27 arrived that way, each logged as `nudge_sent` `mode: "confirm"`. The scheduler falls back to mail, which carries the whole text. Extra fields: `step` (which escalation step drew the receipt), `sent_len` and `received_len` (runes), `received_head` (the first ≤100 runes the harness submitted).
   - `fire_token` (string, optional): as for `nudge_sent`.
 

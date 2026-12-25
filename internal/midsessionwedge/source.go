@@ -43,6 +43,8 @@ func RegistrySource(reg *agent.Registry) SourceFunc {
 				Name:       a.Name,
 				Kind:       string(a.Type),
 				HasReceipt: a.HasReceiptSignal(),
+				Screen:     a.Screen(),
+				HeldAtGate: a.HeldGate() != "",
 			}
 			if b := a.RecentOutput(agent.OutputRingBytes); len(b) > 0 {
 				sum := sha256.Sum256(b)
@@ -63,6 +65,7 @@ func RegistrySource(reg *agent.Registry) SourceFunc {
 				r.Owed = true
 				r.OwedAt = q.At
 				r.OwedSubmits = q.Submits
+				r.OwedTexts = q.Texts
 			}
 			out = append(out, r)
 		}
@@ -70,12 +73,14 @@ func RegistrySource(reg *agent.Registry) SourceFunc {
 	}
 }
 
-// RegistryRecover delivers a bare submit terminator to the named agent.
+// RegistryRecover delivers a bare submit terminator to the named agent, if its
+// screen still shows a composer.
 //
-// Agent.Nudge, not NudgeWithMode: the confirm path would escalate on its own —
+// Agent.PressEnter, not NudgeWithMode: the confirm path would escalate on its own —
 // message, bare return, message again — and there is no message here to
 // escalate with. The one payload this detector is willing to send is the empty
-// one, because it submits whatever is loaded and cannot duplicate anything.
+// one, because in a composer it submits whatever is loaded and cannot duplicate
+// anything. Anywhere else it is an answer, so PressEnter refuses to send it.
 func RegistryRecover(reg *agent.Registry) RecoverFunc {
 	return func(name string) error {
 		if reg == nil {
@@ -85,7 +90,7 @@ func RegistryRecover(reg *agent.Registry) RecoverFunc {
 		if a == nil {
 			return errors.New("midsessionwedge: agent " + name + " is not in the registry")
 		}
-		return a.Nudge("")
+		return a.PressEnter()
 	}
 }
 
@@ -100,6 +105,20 @@ func RegistrySubmits(reg *agent.Registry) SubmitsFunc {
 			return 0, errors.New("midsessionwedge: agent " + name + " is not in the registry")
 		}
 		return agent.CountSubmits(a.ReceiptFile())
+	}
+}
+
+// RegistryScreen re-reads one agent's screen.
+func RegistryScreen(reg *agent.Registry) ScreenFunc {
+	return func(name string) (agent.Screen, error) {
+		if reg == nil {
+			return agent.Screen{}, ErrNoRegistry
+		}
+		a := reg.Get(name)
+		if a == nil {
+			return agent.Screen{}, errors.New("midsessionwedge: agent " + name + " is not in the registry")
+		}
+		return a.Screen(), nil
 	}
 }
 

@@ -92,7 +92,7 @@ cap and `load_gate_fleet_share = 0` for the host load gate.
 | `[refusal_watch]` | `enabled` | on | observes | Mails on a run of consecutive refused turns. It never restarts or nudges. |
 | `[turn_watch]` | `enabled` | on | observes | Mails when agents stop completing turns (the fleet-down floor). `max_age` (3h) and `hold_down` (30m) set how soon; see [Switching off synthwatch, refusal-watch and turn-watch](#switching-off-synthwatch-refusal-watch-and-turn-watch). |
 | `[wedge_watch]` | `enabled` | on | observes | Emits events for agents parked at a dead-end prompt or with a frozen work counter. It sends no mail. See [wedge-watch](#the-wedged-agent-detector-wedge-watch). |
-| `[midsession_wedge]` | `enabled` | on | ACTS | Types a bare Return into an agent whose composer holds an unsubmitted message. The attempts are bounded, and when they run out it mails the coordinator. `report_only = true` withholds the Return. See [mid-session wedge](#the-mid-session-wedge-detector-midsession_wedge). |
+| `[midsession_wedge]` | `enabled` | on | ACTS | Types a bare Return into an agent whose composer holds an unsubmitted message. The attempts are bounded, and when they run out it mails the coordinator. At a dialog, an empty composer or a screen it does not recognise it types nothing and mails. `report_only = true` withholds the Return. See [mid-session wedge](#the-mid-session-wedge-detector-midsession_wedge). |
 | `[done_reap]` | `enabled` | on | ACTS | Stops a polecat whose work item is done, or parked at `stage: gated`, once its terminal has been quiet for `idle_grace` — or, for a done item, 10m after it was first seen done. See [done-reap](#the-done-item-polecat-reaper-done-reap). |
 | `[orchestration_resume]` | `enabled` | on | ACTS | Restarts the whole fleet when orchestration was stopped and nothing resumed it within `grace`, then mails the coordinator. See [Orchestration resume deadline](#orchestration-resume-deadline). |
 <!-- defaults-table:end -->
@@ -4750,15 +4750,34 @@ wedged between commits and commits are rare events. The exoneration event names
 unrelated to progress reads as the same filename every time rather than as
 silence.
 
-**The action is a bare return and nothing else.** It carries no content, so it
-submits whatever is loaded and cannot duplicate anything — the same reason
-`deliverConfirmed` puts one first in its own escalation. Attempts are bounded per
-owed submit, each emits an event, and a recovery is confirmed by the receipt
-count moving, never by the nudge returning nil (writing to a PTY master succeeds
-whether or not anything is listening). When the budget is spent it mails
-`notify_to` and stops. An agent with no submission-receipt hook cannot own a
-submit and is **declined out loud** (`midsession_wedge_skipped`), because an
-instrument that cannot judge must not read the same as one judging healthy.
+**Then it looks at the screen.** The conjunction says something is owed and
+nothing is moving. What to do about it depends on what the agent shows:
+
+| Screen | Action |
+|---|---|
+| A composer holding text | A bare return, at most `max_attempts` per owed submit. Spent, it mails `notify_to` and stops. |
+| A dialog | Nothing is typed. `notify_to` gets the screen text and any nudge that was never confirmed. |
+| An empty composer | Nothing is typed. If the session transcript holds the nudge text, it arrived and the matter is closed. Otherwise the mail says it was probably lost and quotes it, so it can be sent again. |
+| Anything else | Nothing is typed. `notify_to` gets the screen text. A harness with no screen reader (all but Claude Code today) always lands here. |
+
+A bare return is safe **only in a composer**. There it submits whatever is loaded
+and cannot duplicate anything. This section used to call it safe because it
+carries no content, which is wrong on a dialog: Enter picks the highlighted row.
+Measured on Claude Code 2.1.358 with `--dangerously-skip-permissions`, a shell
+command it cannot parse still raises "Do you want to proceed? ❯ 1. Yes", and a
+bare return ran the command. See
+`docs/design/midsession-wedge-notes.md`, "The screen comes first".
+
+A dialog that stands still for `quiescence` is mailed even when nothing is owed.
+Screen and nudge text in these mails has credential-shaped values redacted. The
+redaction works on patterns, so it can miss one.
+
+Every attempt emits an event. A recovery is confirmed by the receipt count
+moving, or by the text having left the composer; never by the nudge returning nil
+(writing to a PTY master succeeds whether or not anything is listening). An agent
+with no submission-receipt hook cannot own a submit and is **declined out loud**
+(`midsession_wedge_skipped`), because an instrument that cannot judge must not
+read the same as one judging healthy.
 
 ```toml
 [midsession_wedge]
@@ -4776,9 +4795,11 @@ quiescence = "5m"       # ring must be byte-identical this long, with a submit
                         # agent that owes a submit the instant it owes one, which
                         # is every healthy mid-turn agent)
 max_attempts = 3        # bare returns per owed submit (default 3)
-notify_to = "mayor"     # exhausted-recovery notice ("-" disables the mail)
-renotify_after = "6h"   # floor on how often ONE agent's exhausted-recovery notice
-                        # is mailed (default 6h; negative removes it — tests only).
+notify_to = "mayor"     # where its notices go ("-" disables the mail)
+renotify_after = "6h"   # floor on how often the SAME finding about one agent is
+                        # mailed (default 6h; negative removes it — tests only).
+                        # A different dialog, or a different lost nudge, is a
+                        # different finding.
                         # The attempt budget is per owed submit and a new owed
                         # submit arrives with every nudge, so without this floor a
                         # single wedged agent mails the coordinator six times an
@@ -4795,8 +4816,9 @@ box with no wedges. `Watcher.Snapshot()` therefore reports `Armed`,
 Nothing consumes that yet — it is a seam for a `blindwatch`-shaped reader, not a
 claim that one exists.
 
-Events: `midsession_wedge_fired`, `_recovered`, `_unrecovered`, `_exonerated`,
-`_skipped`, `_error`.
+Events: `midsession_wedge_fired`, `_recovered`, `_unrecovered`, `_withheld` (the
+screen does not take a return), `_lost` (owed, and the composer is empty),
+`_exonerated`, `_skipped`, `_error`.
 
 ## The done-item polecat reaper (done-reap)
 

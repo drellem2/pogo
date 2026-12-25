@@ -219,9 +219,14 @@ not a direct observation of the rare case.
 
 ## The action, and why it is this one
 
-A **bare return** (`Agent.Nudge("")`) and nothing else. It carries no content, so
-it submits whatever is loaded and cannot duplicate anything — which is exactly
-why `deliverConfirmed` already puts a bare return *first* in its own escalation.
+*Corrected 2026-12-25: this section argued that a bare return is safe because it
+carries no content. That is true only of a composer. See "The screen comes first"
+below.*
+
+A **bare return** and nothing else, and only into a composer that holds text.
+There it submits whatever is loaded and cannot duplicate anything — which is
+exactly why `deliverConfirmed` already puts a bare return *first* in its own
+escalation.
 Attempts are bounded per owed submit, each emits an event, and recovery is
 confirmed by the receipt count moving, never by the nudge returning nil (writing
 to a PTY master succeeds whether or not anything is listening). `report_only =
@@ -250,3 +255,70 @@ It does not catch a wedge whose PTY keeps receiving bytes from something
 unrelated to the agent's own progress. It also sees only deliveries pogod made
 itself: a prompt a human typed into an attached terminal and never submitted owes
 nothing pogod recorded, and is invisible here.
+
+---
+
+# The screen comes first (mg-58386, 2026-12-25)
+
+On 2026-12-24 the detector pressed Enter in an agent whose shell call had been
+waiting for six minutes. The call started 7ms later. The two attempts after that
+went into an idle agent, and the mail then said it was "parked at a composer
+holding an unsubmitted instruction". It was not.
+
+## Reproduced
+
+Claude Code 2.1.358, `--dangerously-skip-permissions`, a scratch session, a
+command with a zsh-only expansion (`for f in ${(f)F}; do …`). The flag does not
+suppress this dialog:
+
+    Bash command
+    …
+    Claude Code can't be sure it read this command the way the shell will, so it
+    can't rule out a dangerous removal. Read the command, and don't go ahead if
+    you can't tell what it does.
+    ⚠ Claude Code will automatically block this request in 1:58, to avoid
+      holding up an unattended session
+    Do you want to proceed?
+    ❯ 1. Yes
+      2. No
+    tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+
+What was typed at it, and what happened:
+
+| Typed | Result |
+|---|---|
+| nothing | the harness blocks the call itself after two minutes |
+| a bare return | **approved**; the call started 7ms later |
+| one line of text | a composer opens under the dialog; the choices lose their highlight; the countdown goes on |
+| one line, then return | the message is queued; "1. Yes" is highlighted again; the countdown restarts |
+| pogo's own multi-line nudge | **the text vanished**, with no receipt and no transcript row; the countdown was cancelled; "1. Yes" stayed highlighted for the three minutes it was watched |
+
+The last row is the whole incident. The nudge was swallowed, which is why a
+submit was owed. Typing it cancelled the harness's own refusal, which is why the
+screen stood still for five minutes. The bare return then approved the command.
+
+## What changed
+
+- `Provider.ReadScreen` (`internal/claude/readscreen.go`) says composer, dialog
+  or unknown from the replayed screen, and what the composer holds. A composer
+  under a dialog reads as a dialog. A placeholder or suggested prompt reads as
+  empty: the cursor is in front of it, where typed text has it behind.
+- Every bare return pogod sends by itself needs a positive composer: this
+  detector's, `deliverConfirmed`'s second step, and start-verify's.
+- Text is withheld from a positive dialog, in every mode but immediate. It is
+  **not** withheld from an unknown screen: a long turn's spinner can push the
+  composer out of the 64KB ring, and a busy agent must stay reachable.
+- With text withheld, an agent at a dialog no longer comes to owe a submit, which
+  would have hidden it from this detector. So a dialog that stands still is
+  reported whether or not anything is owed.
+
+## Not covered
+
+- The screen is what pogod has received. A dialog drawn in the milliseconds
+  before the write is missed.
+- A reworded or new Claude Code screen reads as unknown. That is safe for a
+  return and not for text.
+- The other harnesses have no reader. The detector types nothing there. The
+  confirm path and start-verify behave as before, because they press Enter
+  seconds after typing the text it is for, and those harnesses run with their
+  approval prompts off.

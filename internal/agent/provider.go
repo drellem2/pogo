@@ -130,6 +130,12 @@ type Provider struct {
 	// custom-API-key prompt.)
 	PreComposerGate func(output []byte) string
 
+	// ReadScreen says whether output leaves the harness showing its composer or
+	// a dialog, at any point in the session. pogo asks it before every Enter it
+	// presses by itself, and before typing a message. nil = pogo cannot tell,
+	// which reads as ScreenUnknown. See screen.go.
+	ReadScreen func(output []byte) Screen
+
 	// SessionHook runs for the agent's whole lifetime. nil = no hook.
 	// (Claude: the mid-session modal-dismissal watcher.)
 	SessionHook SessionHookFunc

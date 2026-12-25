@@ -115,13 +115,33 @@
 //
 // # WHAT IT DOES ON THE CONJUNCTION
 //
-// It delivers a BARE SUBMIT TERMINATOR — Agent.Nudge(""), the same payload
-// deliverConfirmed's step 2 sends and the same thing that released pae5a.
-// A bare return carries no content, so it submits whatever is loaded and CANNOT
-// duplicate anything; that property is why it is the only action taken here.
-// Attempts are bounded (DefaultMaxAttempts), every one emits an event, and the
-// recovery is confirmed by the receipt count moving — never by the nudge
-// returning nil, which only says the bytes left pogod.
+// It looks at the screen (Reading.Screen), because the conjunction says only
+// that something is owed and nothing is moving. Four different screens look like
+// that, and one of them takes a keystroke:
+//
+//   - A COMPOSER HOLDING TEXT. The wedge. It delivers a BARE SUBMIT TERMINATOR
+//     (Agent.PressEnter), the same payload deliverConfirmed's step 2 sends and
+//     the same thing that released pae5a. In a composer that submits whatever is
+//     loaded and CANNOT duplicate anything. Attempts are bounded
+//     (DefaultMaxAttempts) and every one emits an event.
+//   - A DIALOG. It types nothing and mails the screen. This package used to call
+//     the bare return harmless because it carries no content. On a dialog Enter
+//     is the answer: reproduced on Claude Code 2.1.358, it approved a waiting
+//     shell command 7ms later. The submit was owed in the first place because
+//     the dialog had swallowed the nudge.
+//   - AN EMPTY COMPOSER. There is nothing to submit. Unless the session
+//     transcript shows the text arrived, it was probably lost, and the mail
+//     names it so it can be sent again.
+//   - ANYTHING ELSE, including every provider with no screen reader. It types
+//     nothing and mails what it can see.
+//
+// A dialog that holds still for the whole window is mailed even when nothing is
+// owed: pogo no longer types text at a dialog, so an agent stopped at one stops
+// owing anything, and would otherwise be invisible here.
+//
+// A recovery is confirmed by the receipt count moving, or by the text having
+// left the composer — never by the nudge returning nil, which only says the
+// bytes left pogod.
 //
 // It DECLINES LOUDLY rather than firing blind. An agent with no
 // submission-receipt hook cannot own a submit, so it is skipped with an event
@@ -143,12 +163,16 @@ package midsessionwedge
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
-	"github.com/drellem2/pogo/internal/alerts"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/drellem2/pogo/internal/agent"
+	"github.com/drellem2/pogo/internal/alerts"
 	"github.com/drellem2/pogo/internal/events"
 )
 
@@ -226,8 +250,10 @@ const (
 	// forever. Without a floor a single wedged agent mails the coordinator six
 	// times an hour, and this tree has watched a correct detector fire every
 	// five minutes for thirteen hours into an inbox nobody was reading. The
-	// bare returns themselves stay unfloored: they are harmless keystrokes and
-	// each new delivery is a genuinely new thing to try to submit.
+	// bare returns themselves stay unfloored: they go only into a composer that
+	// holds text, and each new delivery is a genuinely new thing to try to
+	// submit. The floor is per agent AND per finding (see notice), so a dialog
+	// mailed an hour ago does not silence a different dialog now.
 	DefaultRenotifyAfter = 6 * time.Hour
 
 	// DefaultSettle is how long recovery waits for the receipt count to move
@@ -240,8 +266,13 @@ const (
 	EventRecovered   = "midsession_wedge_recovered"
 	EventUnrecovered = "midsession_wedge_unrecovered"
 	EventExonerated  = "midsession_wedge_exonerated"
-	EventSkipped     = "midsession_wedge_skipped"
-	EventError       = "midsession_wedge_error"
+	// EventWithheld: the conjunction held, or a dialog stood still, and the
+	// screen does not take an Enter. Nothing was typed.
+	EventWithheld = "midsession_wedge_withheld"
+	// EventLost: a submit is owed and the composer is empty. Nothing was typed.
+	EventLost    = "midsession_wedge_lost"
+	EventSkipped = "midsession_wedge_skipped"
+	EventError   = "midsession_wedge_error"
 )
 
 // Reading is one agent's mid-session state at one instant. Everything the
@@ -267,13 +298,35 @@ type Reading struct {
 	Owed        bool
 	OwedAt      time.Time
 	OwedSubmits int
+	// OwedTexts is what was typed in the owed deliveries, oldest first.
+	OwedTexts []string
+	// Screen is what the harness shows. The zero value is ScreenUnknown, which
+	// never takes a keystroke.
+	Screen agent.Screen
+	// HeldAtGate means the agent never reached its composer and pogod has
+	// already reported the screen it is stopped at (agent_held_at_gate).
+	HeldAtGate bool
 }
+
+// owes reports whether the owed submit is still outstanding. Owed alone is not
+// enough: the record outlives the receipt that discharged it.
+func (r Reading) owes() bool { return r.HasReceipt && r.Owed && r.Submits <= r.OwedSubmits }
 
 // SourceFunc produces one reading per live agent.
 type SourceFunc func(now time.Time) ([]Reading, error)
 
-// RecoverFunc delivers a bare submit terminator to the named agent.
+// RecoverFunc delivers a bare submit terminator to the named agent. It looks at
+// the screen once more and returns agent.ErrNotAtComposer, having typed nothing,
+// if the composer is gone.
 type RecoverFunc func(name string) error
+
+// ScreenFunc re-reads one agent's screen after a bare return.
+type ScreenFunc func(name string) (agent.Screen, error)
+
+// TranscriptFunc reports whether text reached the named agent's session
+// transcript at or after since. ok=false means the transcript could not be read
+// and carries no judgement.
+type TranscriptFunc func(name, text string, since time.Time) (found, ok bool)
 
 // SubmitsFunc re-reads one agent's receipt count, so a recovery is confirmed by
 // the harness rather than by the nudge returning nil.
@@ -315,6 +368,12 @@ type Options struct {
 	// Submits re-reads the receipt count to confirm a recovery. Required
 	// whenever Recover is set — without it a recovery could only be assumed.
 	Submits SubmitsFunc
+	// Screen lets a recovery the harness writes no receipt for be recognised by
+	// the text leaving the composer. Nil means receipts only.
+	Screen ScreenFunc
+	// Transcript clears an owed submit whose text did arrive. Nil means it is
+	// never cleared that way.
+	Transcript TranscriptFunc
 	// Worktree is the positive-only exonerating probe. Nil disables it, which
 	// costs sensitivity in the safe direction only.
 	Worktree WorktreeFunc
@@ -360,6 +419,12 @@ type track struct {
 	owedAt   time.Time
 	attempts int
 	fired    bool
+	// settled: this owed submit has been explained (recovered without a
+	// receipt, arrived, lost and reported). Nothing more is done about it.
+	settled bool
+	// withheld is the screen last reported as not taking an Enter, so one
+	// screen is one event rather than one per tick.
+	withheld string
 	// skipNoted latches the no-receipt-signal decline, so the fact is stated
 	// once per agent per pogod run rather than on every tick. Un-latched agents
 	// are the ones nobody has been told about yet.
@@ -387,6 +452,8 @@ type Watcher struct {
 	source   SourceFunc
 	recover  RecoverFunc
 	submits  SubmitsFunc
+	screen   ScreenFunc
+	arrived  TranscriptFunc
 	worktree WorktreeFunc
 	mail     MailFunc
 	emit     Emitter
@@ -398,8 +465,8 @@ type Watcher struct {
 	// which waits out a settle window per agent and so can outlast the
 	// interval. Without it two samples overlap and both judge the same agent
 	// against the same attempt count, delivering more bare returns than the
-	// budget allows. Bare returns are harmless, but a bound that is not a bound
-	// is worse than no bound: it is one somebody will cite.
+	// budget allows. A bound that is not a bound is worse than no bound: it is
+	// one somebody will cite.
 	sampling bool
 	tracks   map[string]*track
 	// Self-report of the last completed sample. See State for why an
@@ -410,8 +477,9 @@ type Watcher struct {
 	owed       int
 	// lastMailed floors the exhausted-recovery notice per agent. Kept beside
 	// tracks rather than on it: a new owed submit resets the attempt budget on
-	// purpose, and the mail floor must NOT be reset with it.
-	lastMailed map[string]time.Time
+	// purpose, and the mail floor must NOT be reset with it. Keyed by agent,
+	// then by finding.
+	lastMailed map[string]map[string]time.Time
 }
 
 // New builds a Watcher, applying defaults for zero-valued options.
@@ -463,11 +531,13 @@ func New(opts Options) *Watcher {
 		source:        opts.Source,
 		recover:       opts.Recover,
 		submits:       opts.Submits,
+		screen:        opts.Screen,
+		arrived:       opts.Transcript,
 		worktree:      opts.Worktree,
 		mail:          opts.Mail,
 		emit:          emit,
 		tracks:        map[string]*track{},
-		lastMailed:    map[string]time.Time{},
+		lastMailed:    map[string]map[string]time.Time{},
 	}
 }
 
@@ -544,7 +614,7 @@ func (w *Watcher) sample(now time.Time) {
 			skipped++
 		} else {
 			judged++
-			if r.Owed && r.Submits <= r.OwedSubmits {
+			if r.owes() {
 				owedNow++
 			}
 		}
@@ -562,6 +632,7 @@ func (w *Watcher) sample(now time.Time) {
 		if tr.digest != r.Digest {
 			tr.digest = r.Digest
 			tr.since = now
+			tr.withheld = ""
 		} else if tr.since.IsZero() {
 			tr.since = now
 		}
@@ -580,13 +651,169 @@ func (w *Watcher) sample(now time.Time) {
 	w.mu.Unlock()
 
 	for _, r := range act {
+		w.act(now, r)
+	}
+}
+
+// act does what the screen allows about an agent judge picked out.
+func (w *Watcher) act(now time.Time, r Reading) {
+	switch {
+	case r.Screen.Kind != agent.ScreenComposer:
+		w.withhold(now, r)
+	case r.Screen.Loaded == "":
+		w.nothingLoaded(now, r)
+	default:
 		w.attempt(now, r)
 	}
+}
+
+// track returns the named agent's track, or an empty one if it has just left.
+func (w *Watcher) track(name string) *track {
+	if tr := w.tracks[name]; tr != nil {
+		return tr
+	}
+	return &track{}
+}
+
+func (w *Watcher) markSettled(name string) {
+	w.mu.Lock()
+	tr := w.track(name)
+	tr.settled, tr.fired = true, false
+	w.mu.Unlock()
+}
+
+// withhold reports a screen that is not a composer. Nothing is typed.
+func (w *Watcher) withhold(now time.Time, r Reading) {
+	key := r.Screen.Kind.String() + ":" + fingerprint(r.Screen.Text)
+	w.mu.Lock()
+	tr := w.track(r.Name)
+	quiet := now.Sub(tr.since)
+	seen := tr.withheld == key
+	tr.withheld = key
+	w.mu.Unlock()
+	if seen {
+		return
+	}
+	details := map[string]any{
+		"kind":      r.Kind,
+		"screen":    r.Screen.Kind.String(),
+		"quiet_for": quiet.String(),
+		"owed":      r.owes(),
+		"action":    "none",
+		"note":      "the screen does not show a composer, so Enter could be an answer to it; nothing was typed",
+	}
+	if r.owes() {
+		details["owed_since"] = r.OwedAt.Format(time.RFC3339)
+	}
+	w.emit(events.Event{EventType: EventWithheld, Agent: r.Name, Details: details})
+
+	var subject, what string
+	if r.Screen.Kind == agent.ScreenDialog {
+		subject = fmt.Sprintf("%s is stopped at a dialog; pogod typed nothing", r.Name)
+		what = "is stopped at a dialog that is waiting for an answer"
+	} else {
+		subject = fmt.Sprintf("%s is stuck at a screen pogod does not recognise; pogod typed nothing", r.Name)
+		what = "has gone quiet with a nudge unconfirmed, on a screen pogod does not recognise"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s (%s) %s. Its screen has not changed for %s.\n\n"+
+		"pogod pressed nothing: Enter could approve what is being asked. Read the screen, then\n"+
+		"answer it with `pogo agent attach %s`.\n", r.Name, r.Kind, what, quiet, r.Name)
+	if r.owes() {
+		fmt.Fprintf(&b, "\nA nudge typed at %s was never confirmed, and a dialog can swallow one. Unless it\n"+
+			"shows up in the session, send it again once the screen is clear:\n%s",
+			r.OwedAt.Format(time.RFC3339), quoteTexts(r.OwedTexts))
+	}
+	fmt.Fprintf(&b, "\nOn screen (credentials redacted):\n%s\n", indent(agent.RedactScreen(r.Screen.Text)))
+	w.notice(now, r.Name, key, subject, b.String())
+}
+
+// nothingLoaded handles an owed submit over an empty composer: there is nothing
+// for an Enter to submit. Either the text arrived and left no receipt, or it is
+// gone.
+func (w *Watcher) nothingLoaded(now time.Time, r Reading) {
+	var missing []string
+	looked := w.arrived != nil // at a transcript, for every text
+	for _, text := range r.OwedTexts {
+		if w.arrived != nil {
+			found, ok := w.arrived(r.Name, text, r.OwedAt)
+			if ok && found {
+				continue
+			}
+			looked = looked && ok
+		}
+		missing = append(missing, text)
+	}
+	w.markSettled(r.Name)
+	details := map[string]any{
+		"kind":       r.Kind,
+		"owed_since": r.OwedAt.Format(time.RFC3339),
+		"action":     "none",
+	}
+	if len(r.OwedTexts) > 0 && len(missing) == 0 {
+		details["reason"] = "in_transcript"
+		details["note"] = "the composer is empty and the session transcript holds the text: it arrived without a receipt"
+		w.emit(events.Event{EventType: EventExonerated, Agent: r.Name, Details: details})
+		return
+	}
+	details["texts"] = missing
+	details["transcript_read"] = looked
+	details["note"] = "the composer is empty and nothing shows the text arrived: it was probably lost"
+	w.emit(events.Event{EventType: EventLost, Agent: r.Name, Details: details})
+
+	evidence := "it is not in the composer, and it is not in the\nsession transcript."
+	if !looked {
+		evidence = "it is not in the composer. The session\ntranscript could not be checked, so look there first."
+	}
+	body := fmt.Sprintf(`%s (%s) is idle at an empty composer, and a nudge pogod typed at %s
+was never confirmed. The text was probably lost: %s
+
+pogod typed nothing more. If it still matters, send it again:
+%s`, r.Name, r.Kind, r.OwedAt.Format(time.RFC3339), evidence, quoteTexts(missing))
+	key := "lost"
+	for _, text := range missing {
+		key += ":" + fingerprint(firstRunes(text, 40))
+	}
+	w.notice(now, r.Name, key, fmt.Sprintf("a nudge to %s was probably lost", r.Name), body)
+}
+
+func fingerprint(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return fmt.Sprintf("%x", sum[:6])
+}
+
+func firstRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+func indent(s string) string {
+	return "    " + strings.ReplaceAll(s, "\n", "\n    ")
+}
+
+// quoteTexts renders owed nudge texts for a mail.
+func quoteTexts(texts []string) string {
+	if len(texts) == 0 {
+		return "    (pogod did not keep its text)\n"
+	}
+	var b strings.Builder
+	for _, t := range texts {
+		fmt.Fprintf(&b, "%s\n", indent(agent.RedactScreen(t)))
+	}
+	return b.String()
 }
 
 // judge applies the conjunction to one reading and returns whether an attempt is
 // owed. It runs under w.mu and does no I/O beyond the injected worktree probe.
 func (w *Watcher) judge(now time.Time, r Reading, tr *track, warming bool) bool {
+	// A dialog that has held still for the whole window is reported even when no
+	// submit is owed, or none can be read. When one is owed, the clauses below
+	// decide, and lead to the same report.
+	stoppedAtDialog := r.Screen.Kind == agent.ScreenDialog && !r.HeldAtGate &&
+		!warming && now.Sub(tr.since) >= w.quiescence
+
 	// (0) Decline loudly, and BEFORE anything else. An agent with no
 	// submission-receipt hook can never own a submit, so every clause below is
 	// unreadable for it and its quiet composer would simply never be judged.
@@ -609,13 +836,13 @@ func (w *Watcher) judge(now time.Time, r Reading, tr *track, warming bool) bool 
 				},
 			})
 		}
-		return false
+		return stoppedAtDialog
 	}
 	tr.skipNoted = false
 
 	// (1) Cheapest and conclusive: the harness submitted something since the
 	// unconfirmable delivery. The composer drained; nothing is owed.
-	if !r.Owed || r.Submits > r.OwedSubmits {
+	if !r.owes() {
 		if tr.fired {
 			w.emit(events.Event{
 				EventType: EventRecovered,
@@ -629,9 +856,10 @@ func (w *Watcher) judge(now time.Time, r Reading, tr *track, warming bool) bool 
 			})
 		}
 		tr.fired = false
+		tr.settled = false
 		tr.attempts = 0
 		tr.owedAt = time.Time{}
-		return false
+		return stoppedAtDialog
 	}
 
 	// A NEW owed submit gets a fresh attempt budget: the previous one belongs to
@@ -640,6 +868,10 @@ func (w *Watcher) judge(now time.Time, r Reading, tr *track, warming bool) bool 
 		tr.owedAt = r.OwedAt
 		tr.attempts = 0
 		tr.fired = false
+		tr.settled = false
+	}
+	if tr.settled {
+		return stoppedAtDialog
 	}
 
 	if warming {
@@ -654,7 +886,7 @@ func (w *Watcher) judge(now time.Time, r Reading, tr *track, warming bool) bool 
 	}
 
 	if tr.attempts >= w.maxAttempts {
-		return false
+		return stoppedAtDialog
 	}
 
 	// (3) The positive-only probe, run last and only over an agent the free
@@ -715,6 +947,19 @@ func (w *Watcher) attempt(now time.Time, r Reading) {
 	w.emit(events.Event{EventType: EventFired, Agent: r.Name, Details: details})
 
 	if err := w.recover(r.Name); err != nil {
+		if errors.Is(err, agent.ErrNotAtComposer) {
+			// The screen changed since the sample. Nothing was typed, so no
+			// attempt was spent.
+			w.mu.Lock()
+			w.track(r.Name).attempts--
+			w.mu.Unlock()
+			w.emit(events.Event{
+				EventType: EventWithheld,
+				Agent:     r.Name,
+				Details:   map[string]any{"kind": r.Kind, "action": "none", "note": err.Error()},
+			})
+			return
+		}
 		w.emit(events.Event{
 			EventType: EventUnrecovered,
 			Agent:     r.Name,
@@ -747,7 +992,8 @@ func (w *Watcher) attempt(now time.Time, r Reading) {
 				Agent:     r.Name,
 				Details: map[string]any{
 					"kind": r.Kind, "attempt": attempt, "submits": n,
-					"note": "a bare return submitted the loaded message",
+					"confirmed_by": "receipt",
+					"note":         "a bare return submitted the loaded message",
 				},
 			})
 			return
@@ -756,6 +1002,25 @@ func (w *Watcher) attempt(now time.Time, r Reading) {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	// No receipt is not the same as no effect. If the text has left the composer
+	// the Enter worked, and pressing again would press at whatever came next.
+	// Output that merely moved is not enough: an Enter absorbed as a newline
+	// redraws the box and submits nothing.
+	if w.screen != nil {
+		if s, err := w.screen(r.Name); err == nil && (s.Kind != agent.ScreenComposer || !stillLoaded(s.Loaded, r.Screen.Loaded)) {
+			w.markSettled(r.Name)
+			w.emit(events.Event{
+				EventType: EventRecovered,
+				Agent:     r.Name,
+				Details: map[string]any{
+					"kind": r.Kind, "attempt": attempt,
+					"confirmed_by": "screen",
+					"note":         "the text left the composer after a bare return; the harness wrote no receipt",
+				},
+			})
+			return
+		}
 	}
 	w.emit(events.Event{
 		EventType: EventUnrecovered,
@@ -770,17 +1035,12 @@ func (w *Watcher) attempt(now time.Time, r Reading) {
 	}
 }
 
+// stillLoaded reports whether the composer still holds the text it held before.
+func stillLoaded(now, before string) bool {
+	return now != "" && strings.HasPrefix(now, before)
+}
+
 func (w *Watcher) notifyExhausted(now time.Time, r Reading, attempt int, quiet time.Duration) {
-	if w.mail == nil || w.notifyTo == "" {
-		return
-	}
-	w.mu.Lock()
-	if last, ok := w.lastMailed[r.Name]; ok && w.renotifyAfter > 0 && now.Sub(last) < w.renotifyAfter {
-		w.mu.Unlock()
-		return
-	}
-	w.lastMailed[r.Name] = now
-	w.mu.Unlock()
 	subject := fmt.Sprintf("mid-session wedge: %s did not respond to %d bare returns", r.Name, attempt)
 	body := fmt.Sprintf(`%s (%s) is parked at a composer holding an unsubmitted instruction.
 
@@ -793,9 +1053,39 @@ The bounded recovery is spent; pogod will not type into this agent again for
 this owed submit. What is NOT known from here is why the harness will not
 submit — that needs a look at the session. A restart destroys the transcript
 that would answer it, so read before bouncing.
-`, r.Name, r.Kind, quiet, r.OwedAt.Format(time.RFC3339), now.Sub(r.OwedAt), r.Submits, attempt, w.maxAttempts)
+
+In the composer:
+%s
+`, r.Name, r.Kind, quiet, r.OwedAt.Format(time.RFC3339), now.Sub(r.OwedAt), r.Submits, attempt, w.maxAttempts,
+		indent(agent.RedactScreen(r.Screen.Loaded)))
+	w.notice(now, r.Name, "exhausted", subject, body)
+}
+
+// notice mails one finding about one agent, at most once per renotifyAfter.
+func (w *Watcher) notice(now time.Time, name, finding, subject, body string) {
+	if w.mail == nil || w.notifyTo == "" {
+		return
+	}
+	w.mu.Lock()
+	mailed := w.lastMailed[name]
+	if last, ok := mailed[finding]; ok && w.renotifyAfter > 0 && now.Sub(last) < w.renotifyAfter {
+		w.mu.Unlock()
+		return
+	}
+	if mailed == nil {
+		mailed = map[string]time.Time{}
+		w.lastMailed[name] = mailed
+	}
+	for k, at := range mailed {
+		if now.Sub(at) >= w.renotifyAfter {
+			delete(mailed, k)
+		}
+	}
+	mailed[finding] = now
+	w.mu.Unlock()
+
 	recipients := []string{w.notifyTo}
-	if r.Name == w.notifyTo && w.escalateTo != "" && w.escalateTo != w.notifyTo {
+	if name == w.notifyTo && w.escalateTo != "" && w.escalateTo != w.notifyTo {
 		recipients = append(recipients, w.escalateTo)
 		body += fmt.Sprintf(`
 Also sent to %s: the wedged agent is %s itself, the mailbox this notice
@@ -806,8 +1096,8 @@ normally goes to, so it will not be read there (mg-875d).
 		if err := alerts.Mail(alerts.MidSessionWedgeExhausted, w.mail, to, w.from, subject, body); err != nil {
 			w.emit(events.Event{
 				EventType: EventError,
-				Agent:     r.Name,
-				Details:   map[string]any{"error": err.Error(), "to": to, "note": "exhausted-recovery notice could not be delivered"},
+				Agent:     name,
+				Details:   map[string]any{"error": err.Error(), "to": to, "note": "notice could not be delivered"},
 			})
 		}
 	}

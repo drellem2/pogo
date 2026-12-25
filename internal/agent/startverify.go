@@ -124,7 +124,8 @@ func (r *Registry) startVerifyMaxAttemptsOrDefault() int {
 // The renudge is a bare CR (a.Nudge("") writes only the provider's
 // SubmitTerminator), the payload least likely to corrupt a working agent's
 // input, and it is delivered ONLY while the agent is provably unstarted —
-// never on a quiescence heuristic (see the package doc).
+// never on a quiescence heuristic (see the package doc) — and, under a provider
+// that can read its screen, only into a composer (screen.go).
 func (r *Registry) verifyStartAndRenudge(a *Agent) {
 	started, reason, ok := r.startedSignal(a)
 	if !ok {
@@ -164,6 +165,11 @@ func (r *Registry) verifyStartAndRenudge(a *Agent) {
 		// (mg-2037). The kickoff was withheld too, so there is nothing to flush.
 		if a.heldAtGate("auto-renudge") {
 			return
+		}
+		// And, where the screen can be read, only into a composer. A screen that
+		// is still loading may show one by the next attempt.
+		if a.enterWithheld("auto-renudge") {
+			continue
 		}
 		switch reason {
 		case reasonNoReadyComposer:
@@ -211,9 +217,11 @@ func (r *Registry) verifyStartAndRenudge(a *Agent) {
 //     workspace-trust dialog every time; the dialog renders no composer, the
 //     ready sentinel never matches, and the kickoff nudge is never delivered.
 //     560d measured that a bare CR — precisely what this watcher sends —
-//     dismisses that dialog (dialog → composer at t=0.7s, nudge accepted). So
-//     the recovery net could have rescued those polecats and, before this
-//     change, declined to.
+//     dismissed that dialog (dialog → composer at t=0.7s, nudge accepted).
+//     That has not been true since Claude Code 2.1.270, which highlights
+//     "No, exit": the CR now kills the session. Under a provider that can read
+//     its screen this arm therefore sends nothing until a composer shows; the
+//     dialog is the provider hook's to answer, or a person's.
 //
 // The fallback is WEAKER than either hard signal, in a specific and nameable
 // way: it catches a composer that never rendered, but not the mg-ce61

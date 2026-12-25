@@ -1,0 +1,39 @@
+7[r8[?25h[?25l[?2004h[?2031h[?1004h[<u[>5u[>4;2m
+[38;5;220m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+ [38;5;220;1mTrust this folder?[m
+
+ [1m/private/tmp/scratch/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx [m
+
+ Files here can run code without asking. ]8;id=tq3bj3;https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust[38;5;248mLearn more]8;;[m
+
+ [38;5;153m❯ [4GNo, exit[m
+   Yes, I trust this folder
+
+ [38;5;248menter to confirm · [21Gesc to cancel[m
+[2G[4A[>0q[?u]7501;?[c[?2026$p[c(B[?2004h[<u[>5u[>4;2m[4B[4A   No, exit
+ [38;5;153m❯ [4GYes, I trust this folder[m[2G(B[?2004h[<u[>5u[>4;2m[>4m[<u[?1004l[?2031l[?2004l[3B[K[12A[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[11A[?2004h[?2031h[?1004h[<u[>5u[>4;2m]0;Claude Code[2G[38;5;174m▐[48;5;16m▛███▛█[12G[0;1mClaude Code [0;38;5;248mv2.1.358[m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mOpus 5.6 · Claude Plan [m
+ [38;5;174m▝▝  [6G ▝▝  [11G [38;5;248m/private/tmp/scratch/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx [m
+
+  [38;5;174m✉ [5G[0;1mYou've got mail [0;38;5;248m· [23Ga letter from the Claude Code team · [60G[0;4m/letter[68G[0;38;5;248mto open[m
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+❯ [2mTry "edit <filepath> to…"[m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+  [38;5;211m⏵⏵ bypass permissions on[181G[38;5;248m◐ [183Gmedium · [192G/effort[m
+[3G[3A[?25h]0;✳ Claude Code[3B[28G[A[38;5;248m(shift+tab to cycle) · [51G← [53Gfor agents[m[3G[2A[?25h[>0q[c[?2026$p[c(B[?2004h[<u[>5u[>4;2m[3B[K[3G[3AUse the Bash tool once to run exactly this command, unchanged, then stop: F=$(git ls-tree -r --name-only origin/main | grep -E 'sample_file1.rs|/two2.rs'); echo "$F"; for f in ${(f)F}; do echo "==
+  $f"; done[K
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[181G◐ [183Gmedium · [192G/effort[m
+[12G[3A[?25h

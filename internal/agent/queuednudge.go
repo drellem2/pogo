@@ -28,10 +28,11 @@ package agent
 // is ambiguous — a polecat that has finished its work and is holding for the
 // coordinator sits at exactly the same reading, forever, by design.
 //
-// Only the LAST unconfirmed delivery is kept. A second queued nudge to the same
-// agent supersedes the first: both are in the same composer, and one receipt
-// drains whatever is loaded, so tracking them separately would count one
-// recovery as several failures.
+// There is one record per agent, timed from the LAST unconfirmed delivery. Both
+// texts of two queued nudges are in the same composer, and one receipt drains
+// whatever is loaded, so tracking them separately would count one recovery as
+// several failures. The texts themselves are all kept, for the case where none
+// of them arrived.
 
 import "time"
 
@@ -44,14 +45,29 @@ type QueuedNudge struct {
 	// when the agent's count exceeds it — a POSITIVE observation of the harness
 	// submitting something, not an inference from silence.
 	Submits int
+	// Texts is what was typed, oldest first: every delivery since the last
+	// proven submit, at most maxQueuedTexts. If the obligation turns out to be
+	// lost text, this is what somebody has to send again.
+	Texts []string
 }
+
+// maxQueuedTexts bounds QueuedNudge.Texts.
+const maxQueuedTexts = 5
 
 // noteQueuedNudge records an unconfirmable mid-turn delivery. Called from
 // deliverConfirmed's ErrNudgeQueued branch and nowhere else.
-func (a *Agent) noteQueuedNudge(submits int) {
+func (a *Agent) noteQueuedNudge(submits int, text string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.queuedNudge = &QueuedNudge{At: time.Now(), Submits: submits}
+	var texts []string
+	if q := a.queuedNudge; q != nil && q.Submits == submits {
+		texts = q.Texts // nothing was submitted in between; those are still owed
+	}
+	texts = append(texts[:len(texts):len(texts)], text)
+	if n := len(texts); n > maxQueuedTexts {
+		texts = texts[n-maxQueuedTexts:]
+	}
+	a.queuedNudge = &QueuedNudge{At: time.Now(), Submits: submits, Texts: texts}
 }
 
 // clearQueuedNudge drops the record. Called when a confirmed delivery proves
@@ -72,6 +88,7 @@ func (a *Agent) QueuedNudge() *QueuedNudge {
 		return nil
 	}
 	q := *a.queuedNudge
+	q.Texts = append([]string(nil), q.Texts...)
 	return &q
 }
 

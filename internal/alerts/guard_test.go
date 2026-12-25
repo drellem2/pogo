@@ -62,7 +62,7 @@ var nudgeAllowed = map[string]nudgeAllow{
 	"internal/agent/api.go:handleNudge":                    {why: "not an alert: an operator's own `pogo nudge`", delivery: OperatorNudge},
 	"cmd/pogod/wakewatchwire.go:wakeWatchNudge":            {why: "not an alert: the transport of wake-watch's mail-arrival pointers", delivery: WakeWatchPointer},
 	"internal/wakewatch/wakewatch.go:sendThen":             {why: "not an alert: mail-arrival pointers (the mail is the message)", delivery: WakeWatchPointer},
-	"internal/midsessionwedge/source.go:RegistryRecover":   {why: "not an alert: the mid-session-wedge bare submit", delivery: MidSessionWedgeSubmit},
+	"internal/agent/screen.go:PressEnter":                  {why: "not an alert: the mid-session-wedge bare submit, sent only into a composer", delivery: MidSessionWedgeSubmit},
 	"internal/scheduler/deliverer.go:DeliverOutcome":       {why: "not an alert: a scheduler delivery", delivery: SchedulerNudgeDelivery},
 	"internal/scheduler/deliverer.go:nudgeAgent":           {why: "not an alert: a scheduler delivery", delivery: SchedulerNudgeDelivery},
 	"cmd/pogo/main.go:main":                                {why: "not an alert: the operator CLI's `pogo nudge` and `pogo doctor <message>` (client.NudgeRunning)", delivery: OperatorNudge},

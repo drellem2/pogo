@@ -299,7 +299,7 @@ var registry = []Def{
 	{HeartWatchFinding, ClassAlert, RoleCoordinator + ", or " + RoleEscalationBox + " instead when the coordinator is stale", "", "crew heartbeats are stale"},
 	{HeartWatchCleared, ClassAlert, RoleCoordinator + " (and " + RoleEscalationBox + " if it was told)", "", "crew heartbeats are fresh again"},
 	{MergedOpenNotClosed, ClassAlert, RoleCoordinator, "", "a merged work item was not closed"},
-	{MidSessionWedgeExhausted, ClassAlert, tiered, "mid_session_wedge.notify_to", "mid-session wedge recovery attempts are spent"},
+	{MidSessionWedgeExhausted, ClassAlert, tiered, "mid_session_wedge.notify_to", "an agent owes a submit or stands at a dialog, and pogod will not type (again)"},
 	{ModalRateLimitDismissed, ClassAlert, RoleCoordinator, "", "a rate-limit modal was auto-dismissed"},
 	{OrphanPolecat, ClassAlert, RoleCoordinator, "", "a polecat process outlived its registration"},
 	{ProgressWatchFinding, ClassAlert, tiered, "progress_watch.notify_to", "the fleet is awake but not producing"},

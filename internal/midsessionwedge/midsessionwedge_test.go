@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/drellem2/pogo/internal/agent"
 	"github.com/drellem2/pogo/internal/events"
 )
 
@@ -131,10 +132,16 @@ func base(t *testing.T) time.Time {
 	return tm
 }
 
-// owed builds a reading for an agent that owes a submit.
+// loaded is a composer holding unsubmitted text, the one screen that takes an
+// Enter.
+var loaded = agent.Screen{Kind: agent.ScreenComposer, Loaded: "read your mail"}
+
+// owed builds a reading for an agent that owes a submit, its text loaded in the
+// composer.
 func owed(name, digest string, at time.Time) Reading {
 	return Reading{Name: name, Kind: "polecat", Digest: digest, Submits: 7,
-		HasReceipt: true, Owed: true, OwedAt: at, OwedSubmits: 7}
+		HasReceipt: true, Owed: true, OwedAt: at, OwedSubmits: 7,
+		OwedTexts: []string{"read your mail"}, Screen: loaded}
 }
 
 // run drives the watcher across n ticks spaced by step, calling mutate before
@@ -760,8 +767,9 @@ func TestSnapshotMakesAnArmedAndSilentDetectorReadable(t *testing.T) {
 // hour about one agent, and this tree has already watched a correct detector
 // fire every five minutes for thirteen hours into an inbox nobody read.
 //
-// The bare returns themselves must stay UNFLOORED: they are harmless keystrokes
-// and each new delivery is a genuinely new thing to try to submit.
+// The bare returns themselves must stay UNFLOORED: they go only into a composer
+// that holds text, and each new delivery is a genuinely new thing to try to
+// submit.
 func TestExhaustionMailIsFlooredPerAgent(t *testing.T) {
 	h := newHarness()
 	o := h.opts()

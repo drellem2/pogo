@@ -63,6 +63,11 @@ func preComposerGate(output []byte) string {
 		return TrustDialogGateName
 	case matchesAPIKeyPrompt(output):
 		return APIKeyGateName
+	case readScreen(output).Kind == agent.ScreenDialog:
+		// A dialog neither marker knows, such as a reworded one. Claude Code
+		// 2.1.358 titles the trust dialog "Trust this folder?" in a plain
+		// repository, which trustDialogMarker does not match.
+		return agent.UnansweredDialogGateName
 	}
 	return ""
 }
