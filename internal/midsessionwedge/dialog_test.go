@@ -68,6 +68,14 @@ func runOnScreen(t *testing.T, fixture string) (*screenRun, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An agent gets a receipt signal only when a pogo binary can be found. Bring
+	// one, so the test does not depend on what this machine has installed.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "pogo"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	reg, err := agent.NewRegistry(agenttest.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)

@@ -61,6 +61,7 @@ func TestVerifyStartAndRenudge_LooksAtTheScreen(t *testing.T) {
 // confirmAgainst nudges an idle agent that never writes a receipt.
 func confirmAgainst(t *testing.T, name string, p *Provider) (error, string) {
 	t.Helper()
+	fakePogoBinary(t) // without a pogo there is no receipt signal
 	reg, err := NewRegistry(shortSocketDir(t))
 	if err != nil {
 		t.Fatal(err)
