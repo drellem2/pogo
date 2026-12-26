@@ -63,16 +63,22 @@ info() { printf '  %s\n' "$*"; }
 pass() { printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 fail() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
 
+# has <haystack> <needle>. A here-string, not `printf | grep -q`: grep exits at the
+# first match, and under pipefail the SIGPIPE that gives printf on a prompt larger
+# than the pipe buffer turns a match into "not found" — which failed
+# expect_contains and, worse, passed expect_absent (mg-d4852).
+has() { grep -qF -- "$2" <<<"$1"; }
+
 # expect_contains <label> <haystack> <needle>
 expect_contains() {
-    if printf '%s' "$2" | grep -qF -- "$3"; then pass "$1"; else
+    if has "$2" "$3"; then pass "$1"; else
         fail "$1 — expected to find: $3"
     fi
 }
 
 # expect_absent <label> <haystack> <needle>
 expect_absent() {
-    if printf '%s' "$2" | grep -qF -- "$3"; then
+    if has "$2" "$3"; then
         fail "$1 — found forbidden string: $3"
     else pass "$1"; fi
 }
@@ -277,8 +283,7 @@ fi
 # It also proves the flip moves DISPLAY prose only. Under the new defaults the
 # worker is called a "pogocat" in prose while every load-bearing identifier
 # stays "polecat": the prompt-file names (mayor.md, templates/polecat.md), the
-# template lookup key, the spawn subcommand, and the polecat- branch prefix that
-# the shipped build-pr template tells workers to push.
+# template lookup key, and the spawn subcommand. Phase D covers the branch prefix.
 
 say "Phase C — fresh install adopts the new defaults; worker identifiers frozen"
 SB_C="$(new_sandbox sbC)"
@@ -322,9 +327,10 @@ else
     pass "C10 template key 'pogocat' does not resolve — display name stayed out of the key"
 fi
 
-# The branch prefix the shipped build-pr template instructs workers to push.
+# The build-pr template names no branch: workers push the one pogod checked out
+# for them. The prefix pogod gives it is gitgc.BranchPrefix, which D1 pins.
 BUILDPR_C="$(in_sandbox "$SB_C" "$PORT_C" "$BIN_DIR/pogo" agent prompt show polecat-build-pr)"
-expect_contains "C11 branch prefix stays polecat- under the flip"       "$BUILDPR_C" "git push origin polecat-"
+expect_contains "C11 build-pr pushes the branch pogod checked out"      "$BUILDPR_C" 'git push origin "$BRANCH"'
 expect_absent   "C12 no pogocat- branch prefix"                        "$BUILDPR_C" "origin pogocat-"
 
 HELP_C="$(in_sandbox "$SB_C" "$PORT_C" "$BIN_DIR/pogo" agent --help)"

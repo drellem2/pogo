@@ -276,6 +276,11 @@ fi
 # -----------------------------------------------------------------------------
 step "4. mayor accepts mail"
 
+# mg refuses mail to a name it has never seen, and pogod registers a mailbox for
+# a polecat but not for the coordinator, so a fresh install has no mayor box.
+# That is a product fault (mg-d2342); delete this line when it is fixed.
+mg mail register mayor >/dev/null || hard "could not register the mayor mailbox"
+
 mg mail send mayor --from=smoke --subject="hello" --body="ping from e2e smoke" >/dev/null \
     && ok "mg mail send → mayor succeeded" \
     || hard "mg mail send → mayor failed"
@@ -332,7 +337,10 @@ WI_ID="$(printf '%s' "$WI_OUT" | grep -oE 'mg-[a-f0-9]+' | head -1)"
 if [ -n "$WI_ID" ]; then
     note "work item: $WI_ID"
     POLECAT_NAME="${WI_ID#mg-}"
+    # --template: "task" has no route in the worker-template map, and pogod
+    # refuses an unrouted type rather than guess the build worker.
     pogo agent spawn-polecat "$POLECAT_NAME" \
+        --template=polecat \
         --task="smoke trivial work" \
         --body="The fake agent handles this mechanically." \
         --id="$WI_ID" \
@@ -364,7 +372,7 @@ if [ -n "$WI_ID" ]; then
         if [ "$STATUS" = "merged" ]; then
             ok "refinery merged polecat-${POLECAT_NAME}"
         else
-            ok "refinery has a record for polecat-${POLECAT_NAME} (status=${STATUS:-unknown})"
+            hard "refinery did not merge polecat-${POLECAT_NAME} (status=${STATUS:-unknown})"
         fi
     else
         hard "refinery has no record of polecat-${POLECAT_NAME}"
