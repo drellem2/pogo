@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/drellem2/pogo/internal/agent"
@@ -540,13 +541,32 @@ func NudgeRunning(name, message string, opts *NudgeOpts) error {
 // cannot end up provisioning two different boxes.
 func RegisterMGMailbox(name string) error {
 	cmd := execCommand("mg", "mail", "register", name)
-	cmd.Stderr = nil
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("mg mail register failed: %s (%w)", string(out), err)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = time.Second // a grandchild holding the pipe must not outlast the kill
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("mg mail register failed: %w", err)
+	}
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(registerMGMailboxTimeout, func() {
+		timedOut.Store(true)
+		_ = cmd.Process.Kill()
+	})
+	defer timer.Stop()
+	if err := cmd.Wait(); err != nil {
+		if timedOut.Load() {
+			return fmt.Errorf("mg mail register failed: no answer after %s", registerMGMailboxTimeout)
+		}
+		return fmt.Errorf("mg mail register failed: %s (%w)", out.String(), err)
 	}
 	return nil
 }
+
+// registerMGMailboxTimeout bounds one registration. pogod registers mailboxes
+// during its own boot and on every agent start, so an mg that hangs must read as
+// a failed registration and not as a daemon that never comes up. A variable so
+// tests can shorten it.
+var registerMGMailboxTimeout = 10 * time.Second
 
 // ErrMGWorkItemNotDone reports that mg reopen refused because the item was
 // never done — it is still claimed and in progress. The refinery reopens a work

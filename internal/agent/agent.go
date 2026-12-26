@@ -579,10 +579,10 @@ type Registry struct {
 	// registry, scheduler disabled) makes park skip schedule handling.
 	schedulePauser SchedulePauser
 
-	// mailboxRegistrar, when set, provisions a polecat's mg mailboxes at spawn
+	// mailboxRegistrar, when set, provisions an agent's mg mailboxes at start
 	// so it is addressable before anyone has mailed it (mg-7dc1). Since mg-d639
 	// a send to an unregistered name is refused rather than filed, so without
-	// this a freshly spawned polecat is unreachable by mail from the moment it
+	// this a freshly started agent is unreachable by mail from the moment it
 	// starts. pogod wires it to `mg mail register`; nil (bare registry, no
 	// macguffin) makes spawn skip provisioning.
 	mailboxRegistrar MailboxRegistrar
@@ -826,11 +826,15 @@ func (r *Registry) SetOnStart(fn func(a *Agent)) {
 	r.onStart = fn
 }
 
-// fireOnStart invokes the onStart callback for a, if a is non-nil and a
-// callback is set. Callers MUST NOT hold r.mu.
+// fireOnStart registers a crew agent's mailbox (mg-d2342) and invokes the
+// onStart callback, if one is set. No-op when a is nil. It is the one point both
+// Spawn and respawn pass through. Callers MUST NOT hold r.mu.
 func (r *Registry) fireOnStart(a *Agent) {
 	if a == nil {
 		return
+	}
+	if a.Type == TypeCrew {
+		a.Safely("registry.registerCrewMailbox", func() { r.registerCrewMailbox(a) })
 	}
 	r.mu.RLock()
 	cb := r.onStart

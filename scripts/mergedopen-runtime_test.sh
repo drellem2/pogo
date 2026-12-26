@@ -163,11 +163,6 @@ EOF
 
 mg init >/dev/null 2>&1 || die "mg init failed under MG_ROOT=$MG_ROOT"
 
-# THE MAILBOX IS DELIBERATELY NOT REGISTERED YET. Phase 1 is the red arm.
-if mg mail list mayor >/dev/null 2>&1 && ! mg mail list mayor 2>&1 | grep -q 'No such mailbox'; then
-    note "note: a mayor mailbox already answers in this fresh MG_ROOT"
-fi
-
 # ---------------------------------------------------------------------------
 # 3. a repo the refinery will accept, with a gate that passes
 # ---------------------------------------------------------------------------
@@ -303,6 +298,14 @@ mail_body_for_subject() {
 # PHASE 1 — THE RED ARM: no coordinator mailbox, so the mail cannot land
 # ===========================================================================
 step "5. PHASE 1 (red arm) — merge with NO coordinator mailbox registered"
+
+# pogod registers the coordinator's box when it boots (mg-d2342), so the missing
+# box this arm needs has to be made: remove it from the sandbox store, and check
+# that mg agrees it is gone. Nothing here starts a crew agent, so nothing
+# registers it again before phase 2 does.
+rm -rf "${MG_ROOT:?}/mail/mayor"
+mg mail list mayor 2>&1 | grep -q 'No such mailbox' \
+    || die "the sandbox still has a mayor mailbox — the red arm cannot be red"
 
 WI_RED="$(file_declaring_item 'runtime probe: red arm')" || die "could not file the red-arm item"
 note "work item: $WI_RED"

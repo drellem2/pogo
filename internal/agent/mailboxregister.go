@@ -47,6 +47,12 @@ import (
 // is a property of the sender rather than of the polecat (mg-4f8c). The set
 // comes from mailbox.PolecatBoxes (see polecatMailboxes), the same function the
 // stranded-mail sweep reads, so a box is provisioned exactly when it is watched.
+//
+// NOT ONLY POLECATS (mg-d2342). A crew agent's box is registered on every start
+// (registerCrewMailbox, from fireOnStart), and pogod registers the boxes its own
+// notices go to at boot (RegisterNoticeMailboxes). Before that, a fresh install
+// had no mailbox at all: mail to the coordinator was refused, and so were
+// pogod's notices to it and to the escalation box.
 
 // MailboxRegistrar provisions an agent's mg mailbox so mail can be addressed to
 // it before anyone has mailed it.
@@ -71,9 +77,9 @@ type MailboxRegistrar interface {
 	RegisterMailbox(name string) error
 }
 
-// SetMailboxRegistrar installs the adapter used by spawn-polecat to provision a
-// polecat's mailboxes. Call once at startup before any polecat is spawned. A nil
-// registrar disables provisioning.
+// SetMailboxRegistrar installs the adapter used to provision agents' mailboxes.
+// Call once at startup, before any agent is started and before
+// RegisterNoticeMailboxes. A nil registrar disables provisioning.
 func (r *Registry) SetMailboxRegistrar(m MailboxRegistrar) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -116,7 +122,43 @@ func polecatMailboxes(agentName, workItemID string) []string {
 // giving up early would leave a box unprovisioned that would have registered
 // fine.
 func (r *Registry) registerPolecatMailboxes(agentName, workItemID string) {
-	boxes := polecatMailboxes(agentName, workItemID)
+	r.registerMailboxes("polecat "+agentName, agentName, polecatMailboxes(agentName, workItemID))
+}
+
+// registerCrewMailbox provisions the one box a crew agent is mailed at: its
+// name. fireOnStart calls it, so every path that starts a crew agent (autostart,
+// `pogo agent start`, wake, a restart) goes through it, the coordinator's
+// included. The name needs no check here: Spawn has already refused an invalid
+// one. Non-fatal, like the polecat case: the agent is already running.
+func (r *Registry) registerCrewMailbox(a *Agent) {
+	r.registerMailboxes("crew agent "+a.Name, a.Name, []string{a.Name})
+}
+
+// RegisterNoticeMailboxes provisions the boxes pogod itself writes to: the
+// configured coordinator and the escalation box. pogod calls it once at boot,
+// before its first notice can go out, because a notice can precede the first
+// crew start and nothing ever starts an agent for the escalation box.
+//
+// A name that is not a valid agent name is logged and skipped. It is a config
+// mistake, and registering it would create a mailbox nobody reads and make mail
+// to the mistake look delivered.
+func (r *Registry) RegisterNoticeMailboxes(names ...string) {
+	const owner = "pogod"
+	var boxes []string
+	for _, name := range names {
+		if err := ValidateAgentName(name); err != nil {
+			log.Printf("%s: mailbox %q not registered: %v", owner, name, err)
+			r.reportMailboxRegisterFailed(owner, name, "invalid_name: "+err.Error())
+			continue
+		}
+		boxes = append(boxes, name)
+	}
+	r.registerMailboxes(owner, owner, boxes)
+}
+
+// registerMailboxes registers each box and reports each failure. who is the
+// log prefix; agentName is the event's agent.
+func (r *Registry) registerMailboxes(who, agentName string, boxes []string) {
 	reg := r.getMailboxRegistrar()
 	if reg == nil {
 		for _, box := range boxes {
@@ -126,13 +168,13 @@ func (r *Registry) registerPolecatMailboxes(agentName, workItemID string) {
 	}
 	for _, box := range boxes {
 		if err := reg.RegisterMailbox(box); err != nil {
-			log.Printf("polecat %s: mailbox %q registration failed: %v", agentName, box, err)
+			log.Printf("%s: mailbox %q registration failed: %v", who, box, err)
 			r.reportMailboxRegisterFailed(agentName, box, "register_error: "+err.Error())
 		}
 	}
 }
 
-// reportMailboxRegisterFailed records that a polecat mailbox could not be
+// reportMailboxRegisterFailed records that a mailbox could not be
 // provisioned. It emits straight to the event log rather than going through a
 // settable reporter: there is nothing here that pogod wires late, so a reporter
 // that survives a scheduler which never loaded (mg-6fe0's indirection, retired

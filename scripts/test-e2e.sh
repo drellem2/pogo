@@ -276,11 +276,6 @@ fi
 # -----------------------------------------------------------------------------
 step "4. mayor accepts mail"
 
-# mg refuses mail to a name it has never seen, and pogod registers a mailbox for
-# a polecat but not for the coordinator, so a fresh install has no mayor box.
-# That is a product fault (mg-d2342); delete this line when it is fixed.
-mg mail register mayor >/dev/null || hard "could not register the mayor mailbox"
-
 mg mail send mayor --from=smoke --subject="hello" --body="ping from e2e smoke" >/dev/null \
     && ok "mg mail send → mayor succeeded" \
     || hard "mg mail send → mayor failed"

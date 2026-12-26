@@ -85,6 +85,7 @@ func TestUpgradeBoot_StopLeavesAnotherRunsAgents(t *testing.T) {
 
 // upgradeBoot is one sandboxed pogod booted on a v0.3.0-era config.
 type upgradeBoot struct {
+	home    string // the sandboxed $HOME
 	cmd     *exec.Cmd
 	logPath string
 	cfgPath string
@@ -112,7 +113,9 @@ func buildUpgradePogod(t *testing.T) string {
 	return bin
 }
 
-func startUpgradeBoot(t *testing.T, bin string) *upgradeBoot {
+// startUpgradeBoot boots bin in a fresh sandbox. Each prep runs just before the
+// daemon starts, to change what it boots on.
+func startUpgradeBoot(t *testing.T, bin string, prep ...func(b *upgradeBoot)) *upgradeBoot {
 	t.Helper()
 	sb := t.TempDir()
 	state := filepath.Join(sb, "state")
@@ -127,6 +130,7 @@ func startUpgradeBoot(t *testing.T, bin string) *upgradeBoot {
 		t.Fatal(err)
 	}
 	b := &upgradeBoot{
+		home:      sb,
 		logPath:   filepath.Join(sb, "pogod.log"),
 		cfgPath:   filepath.Join(state, "config.toml"),
 		agentPids: filepath.Join(sb, "agent.pids"),
@@ -137,6 +141,10 @@ func startUpgradeBoot(t *testing.T, bin string) *upgradeBoot {
 		fmt.Sprintf("%s run %s sleep 3600", runPids, b.agentPids))
 	if err := os.WriteFile(b.cfgPath, []byte(cfgBody), 0o644); err != nil {
 		t.Fatal(err)
+	}
+
+	for _, p := range prep {
+		p(b)
 	}
 
 	logFile, err := os.Create(b.logPath)
@@ -155,6 +163,7 @@ func startUpgradeBoot(t *testing.T, bin string) *upgradeBoot {
 		"HOME="+sb,
 		"XDG_CONFIG_HOME="+filepath.Join(sb, ".config"),
 		"POGO_HOME="+state,
+		"MG_ROOT="+filepath.Join(sb, ".macguffin"),
 	)
 	if err := b.cmd.Start(); err != nil {
 		t.Fatalf("starting pogod: %v", err)

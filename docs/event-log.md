@@ -122,6 +122,15 @@ A crew or polecat process has been started by pogod (PTY allocated, Claude Code 
 {"schema_version":1,"timestamp":"2026-04-25T10:00:00.000000000Z","event_type":"agent_spawned","agent":"cat-mg-0241","work_item_id":"mg-0241","repo":"/Users/daniel/dev/pogo","details":{"agent_type":"polecat","pid":48213,"prompt_file":"/Users/daniel/.pogo/agents/templates/polecat.md","worktree":"/Users/daniel/.pogo/polecats/pc-0241"}}
 ```
 
+#### `mailbox_register_failed`
+
+pogod could not register a mailbox, so mail to that name is refused until something registers it. pogod registers a polecat's boxes at spawn (mg-7dc1), a crew agent's each time it starts, and the coordinator's and escalation box at boot (mg-d2342). The failure never stops the start.
+
+- **Required envelope:** `schema_version`, `timestamp`, `event_type`, `agent` (the agent the box is for, or `"pogod"` for the two boot registrations), `details`
+- **`details` fields:**
+  - `mailbox` (string, required): the name that was not registered
+  - `reason` (string, required): `"nil_registrar"`, `"register_error: <mg's output>"`, or `"invalid_name: <why>"`
+
 #### `agent_spawn_requested`
 
 A polecat dispatch reached `/agents/spawn-polecat` and its request was decoded. Emitted **unconditionally**, before any gate, together with a `polecat <name>: spawn requested` line in pogod's log (drellem2/pogo#169).

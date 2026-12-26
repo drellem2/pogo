@@ -438,8 +438,9 @@ func (p schedulePauser) RestoreForAgent(entries []json.RawMessage) (int, error) 
 	return restored, firstErr
 }
 
-// mgMailboxRegistrar implements agent.MailboxRegistrar against the `mg` CLI so
-// spawn-polecat provisions a polecat's mailboxes at spawn time (mg-7dc1).
+// mgMailboxRegistrar implements agent.MailboxRegistrar against the `mg` CLI, so
+// a polecat's mailboxes are provisioned at spawn (mg-7dc1), a crew agent's when
+// it starts, and the boxes pogod's notices go to at boot (mg-d2342).
 //
 // It is wired unconditionally, NOT inside the scheduler-loaded branch:
 // addressability needs only macguffin. A daemon whose scheduler failed to load
@@ -1537,6 +1538,27 @@ Flags:
 	// the pinned names.
 	cfg, rolePinErr := pinAndResolveRoles(cfg)
 
+	// Second, config-aware PATH repair pass: [agents] extra_path lets a
+	// deployment point pogod at harness runtimes the automatic probe in
+	// pathenv.Ensure misses (gh #25). Runs before any agent spawns, and before
+	// the first `mg` call below.
+	if err := pathenv.EnsureExtra(cfg.Agents.ExtraPath); err != nil {
+		fmt.Printf("Warning: could not apply [agents] extra_path: %v\n", err)
+	}
+
+	// Register the boxes pogod's own notices go to, before the first notice can
+	// go out (mg-d2342). mg refuses mail to a name it has never seen, and a
+	// notice can precede the first crew start, so on a fresh install every one
+	// was refused. Also ahead of resolveAlertRoutes, which checks that a routed
+	// box exists.
+	//
+	// The registrar is wired here, unconditionally, and not in the scheduler
+	// block further down: addressability needs only macguffin, and the daemon
+	// whose scheduler failed to load is the one where hand-sent mail is the only
+	// channel left (mg-7dc1).
+	agentRegistry.SetMailboxRegistrar(mgMailboxRegistrar{})
+	agentRegistry.RegisterNoticeMailboxes(cfg.Agents.CoordinatorName(), cfg.Agents.EscalationBoxName())
+
 	// Arm the alert mutes (drellem2/pogo#262 slice 2) before anything can
 	// send: `[alerts."<name>"] mute = true` and the older keys that are now
 	// its aliases, resolved into the one table the send seam enforces. The
@@ -1565,13 +1587,6 @@ Flags:
 	}
 	if line := routedAlertsLine(alertRoutes); line != "" {
 		log.Print(line)
-	}
-
-	// Second, config-aware PATH repair pass: [agents] extra_path lets a
-	// deployment point pogod at harness runtimes the automatic probe in
-	// pathenv.Ensure misses (gh #25). Runs before any agent spawns.
-	if err := pathenv.EnsureExtra(cfg.Agents.ExtraPath); err != nil {
-		fmt.Printf("Warning: could not apply [agents] extra_path: %v\n", err)
 	}
 
 	// Apply the index_roots allowlist from config (mg-d205).
@@ -2159,12 +2174,6 @@ Flags:
 	// scheduler below installs it and the auto-start sweep further down opens
 	// it; it stays closed until then.
 	gcGate := newStartupGCGate(startupGCSettle)
-
-	// Provision every spawned polecat's mailboxes (mg-7dc1). Wired OUTSIDE the
-	// scheduler block below on purpose — see mgMailboxRegistrar: addressability
-	// does not depend on a scheduler, and a daemon whose scheduler failed to
-	// load is the one where hand-sent mail is the only channel left.
-	agentRegistry.SetMailboxRegistrar(mgMailboxRegistrar{})
 
 	// Start the scheduler. Schedules in ~/.pogo/schedules.json drive a
 	// Tick() call from the heartbeat loop — wall-clock jumps are absorbed

@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestRegisterMGMailbox_BuildsRegisterNotCreate pins the SPELLING, which is the
@@ -62,5 +63,19 @@ func TestRegisterMGMailbox_ReportsFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("error %q drops mg's own output; the cause is unrecoverable without it", err)
+	}
+}
+
+// TestRegisterMGMailbox_GivesUpOnAHungMG: pogod registers mailboxes while it
+// boots, so an mg that never answers must become an error, not a hung daemon.
+func TestRegisterMGMailbox_GivesUpOnAHungMG(t *testing.T) {
+	oldCmd, oldTimeout := execCommand, registerMGMailboxTimeout
+	execCommand = func(name string, args ...string) *exec.Cmd { return exec.Command("sleep", "60") }
+	registerMGMailboxTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { execCommand, registerMGMailboxTimeout = oldCmd, oldTimeout })
+
+	err := RegisterMGMailbox("scout")
+	if err == nil || !strings.Contains(err.Error(), "no answer after") {
+		t.Fatalf("RegisterMGMailbox on a hung mg = %v, want a timeout error", err)
 	}
 }

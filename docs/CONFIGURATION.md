@@ -458,9 +458,14 @@ approaching expiry, or unreadable), the consecutive-refusal alarm
 (`refusalwatch`) and the tier-1 heartbeat reaper's give-up mail (sent alongside
 the `[agents] coordinator`, once only if this box is the coordinator). They used
 to hard-code `human` (and the reaper `mayor`); they now follow this setting like
-everything else. The refusal alarm still does not pass `--create`, so a
-mistyped box is a loud undelivered alarm (recorded in its ledger), not a new
-mailbox nobody reads.
+everything else.
+
+**pogod registers this box, and the coordinator's, each time it boots**
+(mg-d2342), because mg refuses mail to a name it has never seen and a fresh
+install has no mailboxes. Mail already in a box is not touched. It also means a
+mistyped `escalation_box` becomes a real mailbox that nobody reads, so check the
+name with `pogo config get agents.escalation_box`. A value that is not a valid
+agent name is not registered; pogod logs it and mail to it stays refused.
 
 The same box is also copied, immediately and with no age gate, on every alarm
 whose trigger means **pogod is unhealthy or the coordinator is down** (mg-875d):
