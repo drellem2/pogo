@@ -35,25 +35,18 @@ set -u
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-# Pick a fresh port. If the requested one is already bound (by a leftover
-# pogod from a previous run, or by anything else), pick a free one in the
-# 19990–20100 range so the test does not silently talk to the wrong daemon.
-port_in_use() {
-    if command -v lsof >/dev/null 2>&1; then
-        lsof -iTCP:"$1" -sTCP:LISTEN -P >/dev/null 2>&1
-    else
-        (echo > /dev/tcp/127.0.0.1/"$1") >/dev/null 2>&1
-    fi
-}
+# shellcheck source=lib/run-pids.sh
+source "$REPO_ROOT/scripts/lib/run-pids.sh"
+# shellcheck source=lib/sandbox-daemon.sh
+source "$REPO_ROOT/scripts/lib/sandbox-daemon.sh"
 
-TEST_PORT="${POGO_E2E_PORT:-19990}"
-if port_in_use "$TEST_PORT"; then
-    for candidate in $(seq 19991 20100); do
-        if ! port_in_use "$candidate"; then
-            TEST_PORT="$candidate"
-            break
-        fi
-    done
+# Pick a port no other run has. Two copies that probed the same range could both
+# choose one port, and the loser would then drive, and kill, the winner's daemon
+# and mayor (mg-9827d); a reservation cannot be held twice.
+TEST_PORT="${POGO_E2E_PORT:-}"
+if [ -z "$TEST_PORT" ] || sandbox_port_in_use "$TEST_PORT"; then
+    sandbox_port_reserve
+    TEST_PORT="$SANDBOX_PORT"
 fi
 
 SANDBOX="$(mktemp -d -t pogo-e2e-XXXXXXXX)"
@@ -63,6 +56,8 @@ TMP_DIR="$SANDBOX/tmp"
 ORIGIN_REPO="$SANDBOX/origin.git"
 WORK_REPO="$SANDBOX/work"
 LOG_DIR="$SANDBOX/logs"
+# Agents pogod starts for this run, noted by pid; cleanup stops only these.
+AGENT_PIDS="$SANDBOX/agent.pids"
 mkdir -p "$BIN_DIR" "$HOME_DIR" "$TMP_DIR" "$LOG_DIR"
 
 # Preserve the user's real Go cache so `go install` doesn't fill the sandbox
@@ -84,7 +79,7 @@ export TMPDIR="$TMP_DIR"
 export POGO_HOME="$HOME_DIR"
 unset XDG_CONFIG_HOME
 export POGO_PORT="$TEST_PORT"
-export POGO_AGENT_COMMAND="$REPO_ROOT/scripts/lib/fake-agent.sh {{.PromptFile}}"
+export POGO_AGENT_COMMAND="$REPO_ROOT/scripts/lib/run-pids.sh run $AGENT_PIDS $REPO_ROOT/scripts/lib/fake-agent.sh {{.PromptFile}}"
 export PATH="$BIN_DIR:$PATH"
 
 # Keep Go's caches outside the sandbox.
@@ -109,12 +104,14 @@ cleanup() {
         sleep 1
         kill -9 "$POGOD_PID" 2>/dev/null || true
     fi
-    # Belt-and-braces: kill any pogod still bound to the test port (e.g. a
-    # parent-daemon that survived $POGOD_PID), and stop fake-agent sleeps.
-    if command -v lsof >/dev/null 2>&1; then
-        lsof -tiTCP:"$TEST_PORT" -sTCP:LISTEN 2>/dev/null | xargs -r kill -9 2>/dev/null || true
-    fi
-    pkill -f "scripts/lib/fake-agent.sh" 2>/dev/null || true
+    # Belt-and-braces: kill any pogod of this run still bound to the test port
+    # (e.g. a parent-daemon that survived $POGOD_PID), and stop its agents.
+    local pid
+    for pid in $(run_port_daemons "$TEST_PORT" "$BIN_DIR"); do
+        kill -9 "$pid" 2>/dev/null || true
+    done
+    run_pids_stop "$AGENT_PIDS"
+    sandbox_port_release
 
     if [ -n "${POGO_E2E_KEEP:-}" ]; then
         echo "POGO_E2E_KEEP set — sandbox kept at: $SANDBOX"
@@ -241,6 +238,7 @@ for _ in $(seq 1 50); do
     fi
     sleep 0.2
 done
+sandbox_daemon_assert_owner "$POGOD_PID" "$TEST_PORT" "$LOG_DIR/pogod.log"
 http_get /health >/dev/null && ok "pogod responds on /health" || { hard "pogod did not become healthy"; dump_pogod_log; }
 
 # Mayor auto-start (only present once D1's frontmatter + pogod auto_start
@@ -554,8 +552,15 @@ grep -q "kill -9" "$REC_SCRIPT" && hard "recovery script contains 'kill -9' (for
 
 # Step 9c: rate-limit. last_restart is fresh; second drain should defer.
 pogo recovery request --reason="rate-limit-probe" --requester="smoke" >/dev/null
-PATH="$REC_BASE/bin:$PATH" bash "$REC_SCRIPT" >"$REC_BASE/run2.log" 2>&1
+# Run it in its own process group (set -m): it leaves a backgrounded sleep+touch
+# behind, and the group is the only handle on that once the script has exited.
+set -m
+PATH="$REC_BASE/bin:$PATH" bash "$REC_SCRIPT" >"$REC_BASE/run2.log" 2>&1 &
+RUN2_PID=$!
+set +m
+wait "$RUN2_PID"
 RUN2_RC=$?
+kill -TERM -- "-$RUN2_PID" 2>/dev/null || true
 [ "$RUN2_RC" = "0" ] && ok "recovery script run #2 exited 0" || hard "recovery script run #2 rc=$RUN2_RC"
 
 # After the rate-limited run, the .req should still be in queue (deferred)
@@ -565,9 +570,6 @@ DEFER_COUNT="$(ls -1 "$QUEUE_DIR"/*.req 2>/dev/null | wc -l | tr -d ' ')"
 
 KICK_LINES2="$(grep -c "kickstart -k gui/.*/com.pogo.daemon" "$LAUNCHCTL_LOG" 2>/dev/null || echo 0)"
 [ "$KICK_LINES2" = "1" ] && ok "rate limit suppressed second kickstart (still 1 total)" || hard "expected 1 kickstart total after rate-limited run, got $KICK_LINES2"
-
-# Cleanup: kill any backgrounded sleep+touch follow-ups the script spawned.
-pkill -f "touch $QUEUE_DIR/.tickle" 2>/dev/null || true
 
 # -----------------------------------------------------------------------------
 # Done — cleanup runs in trap

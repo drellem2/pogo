@@ -39,22 +39,20 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SMOKE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pogo-upgrade-smoke.XXXXXX")"
 BIN_DIR="$SMOKE_DIR/bin"
 
-# A distinctive agent command so the cleanup sweep cannot reap an unrelated
-# process. Mirrors cmd/pogod/upgrade_boot_test.go's agentMarker.
-AGENT_MARKER="sleep 61347"
+# Each agent and daemon this run starts is noted here by pid, and cleanup stops
+# only those: a second copy of this script may be running (mg-9827d).
+# shellcheck source=lib/run-pids.sh
+source "$REPO_ROOT/scripts/lib/run-pids.sh"
+AGENT_PIDS="$SMOKE_DIR/agent.pids"
+DAEMON_PIDS="$SMOKE_DIR/daemon.pids"
+AGENT_COMMAND="$REPO_ROOT/scripts/lib/run-pids.sh run $AGENT_PIDS sleep 3600"
 
 FAILURES=0
-DAEMON_PIDS=()
 
 cleanup() {
-    for pid in "${DAEMON_PIDS[@]:-}"; do
-        [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null
-    done
-    sleep 1
-    for pid in "${DAEMON_PIDS[@]:-}"; do
-        [ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null
-    done
-    pkill -f "$AGENT_MARKER" 2>/dev/null
+    # Daemons first: a live pogod would respawn a stopped agent.
+    run_pids_stop "$DAEMON_PIDS"
+    run_pids_stop "$AGENT_PIDS"
     rm -rf "$SMOKE_DIR"
 }
 trap cleanup EXIT
@@ -134,15 +132,13 @@ wait_for_log() {
     return 1
 }
 
-# kill_daemon_on <port>
+# kill_daemon_on <port> — stop the pogod built by this run that listens there.
 kill_daemon_on() {
     local pid
-    pid="$(lsof -ti "tcp:$1" 2>/dev/null | head -1)"
-    if [ -n "$pid" ]; then
-        kill -TERM "$pid" 2>/dev/null
-        sleep 1
-        kill -KILL "$pid" 2>/dev/null
-    fi
+    for pid in $(run_port_daemons "$1" "$BIN_DIR"); do
+        run_pid_record "$DAEMON_PIDS" "$pid"
+    done
+    run_pids_stop "$DAEMON_PIDS"
 }
 
 # The v0.3.0-era config: an [agents] table that predates the role keys entirely.
@@ -157,7 +153,7 @@ port = $port
 autostart = $autostart
 EOF
     if [ "$autostart" = "true" ]; then
-        printf 'command = "%s"\n' "$AGENT_MARKER" >> "$sb/state/config.toml"
+        printf 'command = "%s"\n' "$AGENT_COMMAND" >> "$sb/state/config.toml"
     fi
 }
 
@@ -236,11 +232,11 @@ sed 's/^/    | /' "$SB_B/state/config.toml"
 
 LOG_B="$SB_B/pogod.log"
 info "\$ pogod -port $PORT_B"
-( cd "$SB_B/ws" && env \
+( cd "$SB_B/ws" && exec env \
     HOME="$SB_B" XDG_CONFIG_HOME="$SB_B/.config" POGO_HOME="$SB_B/state" \
     POGO_PORT="$PORT_B" PATH="$BIN_DIR:$PATH" \
     "$BIN_DIR/pogod" -port "$PORT_B" >"$LOG_B" 2>&1 ) &
-DAEMON_PIDS+=($!)
+run_pid_record "$DAEMON_PIDS" "$!"
 # Suppress bash's "Terminated: 15" job notice when we SIGTERM the daemon below.
 disown 2>/dev/null || true
 
@@ -249,7 +245,7 @@ if ! wait_for_log "$LOG_B" "auto-started " 60; then
     sed 's/^/    | /' "$LOG_B"
 else
     kill_daemon_on "$PORT_B"
-    pkill -f "$AGENT_MARKER" 2>/dev/null
+    run_pids_stop "$AGENT_PIDS"
 
     LOGS_B="$(cat "$LOG_B")"
     printf '%s\n' "$LOGS_B" | grep -E 'auto-started|stall watcher|pinned' | sed 's/^/    | /'
