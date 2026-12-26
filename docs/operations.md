@@ -1800,9 +1800,10 @@ per-process rule and is **refused** (exit 3), not clamped.
 ### It reports. You kill, by PID.
 
 The command never signals a process. On a finding it prints the pids and the
-`kill` line. **Never `pkill -f`** — an unanchored pattern has taken this box out
-before by matching the fleet's own pollers. Re-read the owner's status before
-killing: the registry answer is the whole safety margin.
+`kill` line. **Never kill by a pattern**, anchored or not: a path does not say who
+started a process, and a pattern has taken this box out before by matching the
+fleet's own pollers. Re-read the owner's status before killing: the registry
+answer is the whole safety margin.
 
 On a finding the report leads with the **owner** — "this polecat is gone and is
 still holding N cores across M processes" — before the per-pid list. Reading a

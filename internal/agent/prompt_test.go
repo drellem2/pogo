@@ -181,42 +181,74 @@ func TestShippedTemplatesOmitRecentActivity(t *testing.T) {
 	}
 }
 
-// TestShippedTemplatesBanUnanchoredPkill guards the prohibition on unanchored
-// `pkill -f` in every prompt that drives a shell (mg-8c9c). Four polecat
-// sessions once ran machine-wide `pkill -f "sleep N"`; every pogo poller idles
-// in `sleep $INTERVAL` under `set -euo pipefail`, so the killed sleep returned
-// 143, `set -e` fired, and the pollers — the watchdog among them — killed
-// themselves. A bare prohibition gets ignored under time pressure, so each
-// prompt must also carry the replacement: kill by PID, or anchor the pattern.
-// If the wording changes, update this test deliberately rather than letting the
-// rule disappear on a stray edit.
-func TestShippedTemplatesBanUnanchoredPkill(t *testing.T) {
+// killRule returns the kill-by-PID bullet of a prompt: from its headline to the
+// next top-level bullet. Empty when the prompt has none.
+func killRule(body string) string {
+	const head = "- **Kill by PID only, never by a pattern.**"
+	i := strings.Index(body, head)
+	if i < 0 {
+		return ""
+	}
+	rule := body[i:]
+	if j := strings.Index(rule, "\n- "); j >= 0 {
+		rule = rule[:j]
+	}
+	return rule
+}
+
+// TestShippedPromptsTeachKillByPIDOnly guards the kill rule in every prompt that
+// drives a shell (mg-8c9c, mg-4d242). Four polecat sessions once ran a
+// machine-wide `pkill -f "sleep N"`; every pogo poller idles in `sleep
+// $INTERVAL` under `set -euo pipefail`, so the pollers, the watchdog among them,
+// died with it. The first fix still allowed a pattern anchored to a path. That
+// is not safe either: a path does not say who started a process. So the rule is
+// now a pid the agent noted itself, checked against its start time because pids
+// are reused.
+//
+// The rule must be the same text in all eight prompts.
+func TestShippedPromptsTeachKillByPIDOnly(t *testing.T) {
 	names := []string{
 		"prompts/templates/polecat.md",
 		"prompts/templates/polecat-qa.md",
 		"prompts/templates/polecat-build-pr.md",
 		"prompts/templates/polecat-triage.md",
-		"prompts/templates/polecat-review.md", "prompts/templates/polecat-architect.md",
+		"prompts/templates/polecat-review.md",
+		"prompts/templates/polecat-architect.md",
 		"prompts/mayor.md",
 		"prompts/crew/doctor.md",
 	}
+	var first string
 	for _, name := range names {
 		data, err := defaultPrompts.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read embedded %s: %v", name, err)
 		}
-		body := string(data)
+		rule := killRule(string(data))
+		if rule == "" {
+			t.Errorf("%s: the kill-by-PID rule is missing", name)
+			continue
+		}
+		if first == "" {
+			first = rule
+		} else if rule != first {
+			t.Errorf("%s: the kill rule differs from the one in %s; it must be the same in all of them", name, names[0])
+		}
 		for _, want := range []string{
-			// The rule itself.
-			"unanchored `pkill -f`",
-			// The one-line why — agents obey rules they understand.
-			"matches every process on the machine",
+			// The prohibition, and its one-line why: agents obey rules they
+			// understand.
+			"No `pkill`, and no `pgrep` or `ps | grep` whose output goes to `kill`",
+			"does not say who started a process",
 			// The replacements, without which the rule gets ignored.
+			"pogo agent stop <name>",
+			"note its pid and start time",
+			`ps -o lstart= -p "$PID"`,
 			`kill "$PID"`,
-			`pkill -f "^`,
+			"if it differs or the process is gone, kill nothing",
+			"walking down from that pid",
+			"No pid noted: stop nothing, and report what is running",
 		} {
-			if !strings.Contains(body, want) {
-				t.Errorf("%s: expected %q in template body", name, want)
+			if !strings.Contains(rule, want) {
+				t.Errorf("%s: expected %q in the kill rule", name, want)
 			}
 		}
 	}
@@ -4788,8 +4820,8 @@ func TestBranchPolecatTemplatesAssignEveryShellVarTheyInterpolate(t *testing.T) 
 	// Vars whose value legitimately arrives from outside the template:
 	// $POGO_AGENT_NAME is exported by pogod at spawn; $BRANCH is read via
 	// `git rev-parse` in an earlier step (the mg-d39e observe-don't-name rule);
-	// $PID is a placeholder the reader fills from `pogo agent list` in a
-	// pkill-safety example that is illustrative, not a runnable recipe.
+	// $PID in the kill rule is the pid the reader noted when it started the
+	// process.
 	//
 	// The exemptions are named one at a time on purpose. The moment this list
 	// grows a wildcard it stops being able to fail, and $PR — the var the SME
@@ -6443,125 +6475,207 @@ func roadmapInputCommands(t *testing.T, body string) string {
 	return out
 }
 
-// The anchored-`pkill` example named a binary nothing was running (mg-ce2c).
+// patternKills returns the commands in a prompt that kill by a pattern: a
+// `pkill` or `killall` with an operand, or `pgrep` / `ps | grep` output that
+// reaches `kill` through a pipe, a substitution or a variable (mg-4d242).
 //
-// mayor.md and crew/doctor.md both closed their unanchored-`pkill` warning with
-// `pkill -f "^/usr/local/bin/pogod"` as the how-to-anchor-it example. Measured
-// on 2026-07-30, that pattern matched nothing and exited 1. Two independent
-// reasons, and the second is the one that makes a fresher literal useless:
+// It reads code only: fenced blocks, inline code spans, and bare lines that open
+// with a pkill command. Prose that names the tools passes, and so does a bare
+// `pkill -f`, which has no operand and cannot be run; that is how a prompt
+// forbids it. A complete command is reported even inside a prohibition, because
+// an agent can copy it from there.
+func patternKills(body string) []string {
+	var found []string
+	for _, unit := range promptCodeUnits(body) {
+		// Variables that hold matcher output, within this one unit.
+		tainted := map[string]bool{}
+		for _, line := range unit {
+			if patternKillCmd.MatchString(line) || matcherPipedToKill.MatchString(line) ||
+				matcherInsideKill.MatchString(line) {
+				found = append(found, line)
+				continue
+			}
+			// Assignments first: `for p in $(pgrep x); do kill $p; done` taints
+			// and kills on one line.
+			for _, m := range matcherIntoVar.FindAllStringSubmatch(line, -1) {
+				tainted[m[1]+m[2]] = true
+			}
+			for _, k := range killArgs.FindAllStringSubmatch(line, -1) {
+				for _, v := range shellVarRef.FindAllStringSubmatch(k[1], -1) {
+					if tainted[v[1]] {
+						found = append(found, line)
+					}
+				}
+			}
+		}
+	}
+	return found
+}
+
+const processMatcher = `(?:\bpgrep\b|\bps\b[^|;&]*\|\s*[ef]?grep\b)`
+
+var (
+	patternKillCmd     = regexp.MustCompile(`\b(?:pkill|killall)(?:\s+-\S+)*\s+[^\s\-|;&)#]`)
+	matcherPipedToKill = regexp.MustCompile(processMatcher + `.*\|.*\bkill\b`)
+	matcherInsideKill  = regexp.MustCompile("\\bkill\\b[^;&|]*(?:\\$\\(|`)[^)`]*" + processMatcher)
+	matcherIntoVar     = regexp.MustCompile("(?:\\b(\\w+)=\\(?|\\bfor\\s+(\\w+)\\s+in\\s+)\"?(?:\\$\\(|`)[^)`]*" + processMatcher)
+	killArgs           = regexp.MustCompile(`\bkill\b([^;&|]*)`)
+	shellVarRef        = regexp.MustCompile(`\$\{?(\w+)`)
+	barePkillLine      = regexp.MustCompile(`^\s*(?:\$ )?(?:sudo )?(?:pkill|killall)\s+-`)
+	shellComment       = regexp.MustCompile(`(^|\s)#.*$`)
+)
+
+// promptCodeUnits splits a prompt's code into units a reader would run together:
+// one per fenced block, and one per paragraph for its inline spans. Each unit is
+// a list of logical lines, with comments removed and continuations joined.
+func promptCodeUnits(body string) [][]string {
+	var units [][]string
+	var fence string // the opening marker while inside a fenced block
+	var code, para []string
+
+	flushPara := func() {
+		var spans []string
+		for _, l := range para {
+			if barePkillLine.MatchString(l) {
+				spans = append(spans, l)
+			}
+		}
+		spans = append(spans, inlineCodeSpans(strings.Join(para, " "))...)
+		if len(spans) > 0 {
+			units = append(units, spans)
+		}
+		para = nil
+	}
+	flushCode := func() {
+		var lines []string
+		joined := ""
+		for _, l := range code {
+			l = strings.TrimSpace(shellComment.ReplaceAllString(l, ""))
+			joined = strings.TrimSpace(joined + " " + strings.TrimSuffix(l, `\`))
+			if strings.HasSuffix(l, `\`) || strings.HasSuffix(l, "|") {
+				continue
+			}
+			lines, joined = append(lines, joined), ""
+		}
+		units = append(units, append(lines, joined))
+		code = nil
+	}
+
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		marker := ""
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			marker = trimmed[:len(trimmed)-len(strings.TrimLeft(trimmed, trimmed[:1]))]
+		}
+		switch {
+		case fence != "" && strings.HasPrefix(marker, fence) && marker == trimmed:
+			fence = ""
+			flushCode()
+		case fence != "":
+			code = append(code, line)
+		case marker != "":
+			flushPara()
+			fence = marker
+		case trimmed == "":
+			flushPara()
+		default:
+			para = append(para, line)
+		}
+	}
+	flushPara()
+	flushCode()
+	return units
+}
+
+// inlineCodeSpans returns the code spans of one paragraph. A span closes at a
+// run of backticks as long as the one that opened it.
+func inlineCodeSpans(text string) []string {
+	runs := regexp.MustCompile("`+").FindAllStringIndex(text, -1)
+	var spans []string
+	for i := 0; i < len(runs); i++ {
+		for j := i + 1; j < len(runs); j++ {
+			if runs[j][1]-runs[j][0] == runs[i][1]-runs[i][0] {
+				spans = append(spans, text[runs[i][1]:runs[j][0]])
+				i = j
+				break
+			}
+		}
+	}
+	return spans
+}
+
+// TestShippedPromptsNeverKillByPattern sweeps every shipped prompt, not only the
+// eight that carry the rule: the next prompt to teach a pattern kill will not be
+// one of those.
 //
-//  1. The path was stale. `/usr/local/bin/pogod` EXISTS — a Mar-20 build — so an
-//     `ls` check confirms it, while `which pogod` and the running daemon
-//     (pid 57196) were both `~/go/bin/pogod`. That is worse than an ordinary
-//     dead path: the obvious verification agrees with the wrong answer.
-//
-//  2. pogod is unmatchable by `pkill` from any agent, at any path. `man pgrep`:
-//     "-a  Include process ancestors in the match list. By default, the current
-//     pgrep or pkill process and all of its ancestors are excluded." pogod
-//     spawns every crew agent and polecat, so it is always an ancestor of the
-//     shell running the `pkill`. Measured: `pgrep -f .` enumerated 889 of 907
-//     processes and omitted pogod, this shell, its claude process, and launchd —
-//     the whole ancestor chain — while `pgrep -a -x pogod` returned 57196.
-//     So correcting the literal alone would have shipped an example that still
-//     silently does nothing.
-//
-// The failure shape is why this is pinned rather than patched: `pkill` exits 1
-// on no match, and "matched nothing" is indistinguishable from "was already
-// dead". An agent mid-incident reads the anchored kill as having worked.
-//
-// The replacement's own hazard is pinned too, because it is worse than what it
-// replaces. `pkill -f "^$(ps -o comm= -p "$PID")"` looks like the obvious
-// de-hardcoding fix, but `ps` prints nothing for a pid that has already exited,
-// the pattern collapses to `"^"`, and that matches everything: measured at 894
-// of 907 processes, i.e. the entire fleet. A stale literal fails safe; the naive
-// derivation fails catastrophically, and precisely in the common case — chasing
-// a process that is already gone. So the guard is part of the pin, not a
-// stylistic nicety.
-func TestPromptsDoNotAnchorAKillToAHardcodedBinaryPath(t *testing.T) {
-	var entries []string
+// History: the prompts used to allow a pattern anchored to a path. mayor.md and
+// crew/doctor.md first named a stale binary, so the kill matched nothing and
+// read as success (mg-ce2c). The replacement read the program path of a live pid
+// and ran pkill on it, which stops every process running that program.
+func TestShippedPromptsNeverKillByPattern(t *testing.T) {
+	swept := 0
 	if err := fs.WalkDir(defaultPrompts, "prompts", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := defaultPrompts.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() {
-			entries = append(entries, path)
+		swept++
+		for _, cmd := range patternKills(string(data)) {
+			t.Errorf("%s: teaches a kill by pattern, which can stop another agent's processes; kill a noted PID instead (mg-4d242): %s", path, cmd)
+		}
+		// A stale build that still exists, so `ls` confirms it while the
+		// daemon runs from elsewhere (mg-ce2c).
+		if strings.Contains(string(data), "/usr/local/bin/pogod") {
+			t.Errorf("%s: names /usr/local/bin/pogod, which is not the running daemon (mg-ce2c)", path)
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("walk prompts: %v", err)
 	}
-	if len(entries) == 0 {
-		t.Fatal("no shipped prompts found; the sweep below would pass vacuously")
+	if swept == 0 {
+		t.Fatal("no shipped prompts found; the sweep passed vacuously")
 	}
+}
 
-	for _, path := range entries {
-		data, err := defaultPrompts.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		body := string(data)
-
-		// The stale binary, struck from every shipped prompt so a copy-paste
-		// cannot reintroduce it.
-		if strings.Contains(body, "/usr/local/bin/pogod") {
-			t.Errorf("%s: anchors to /usr/local/bin/pogod, a stale build that still exists (so `ls` confirms it) while the daemon runs from ~/go/bin/pogod — the anchored kill matches nothing and reads as success (mg-ce2c)", path)
-		}
-
-		// The defect CLASS, not just the one literal: an anchor opening with a
-		// hardcoded absolute path. The legitimate forms expand a variable
-		// first — `^{{.WorktreeDir}}/...` in the polecat templates, or `^$BIN`
-		// derived at run time — so neither trips this.
-		if strings.Contains(body, `pkill -f "^/`) {
-			t.Errorf("%s: anchors a pkill to a hardcoded absolute path; derive it from a running instance instead, because a path written into a prompt is the claim that rots and this one did (mg-ce2c)", path)
-		}
-
-		// Any prompt shipping the derived form must ship the empty-guard with
-		// it. Unguarded, an exited $PID empties $BIN and "^$BIN" becomes "^",
-		// which matched 894 of 907 processes when measured.
-		if strings.Contains(body, `pkill -f "^$BIN"`) && !strings.Contains(body, `[ -n "$BIN" ]`) {
-			t.Errorf("%s: uses pkill -f \"^$BIN\" without a [ -n \"$BIN\" ] guard; a dead $PID makes $BIN empty and \"^\" matches every process on the machine (mg-ce2c)", path)
+// TestPatternKillsDetector is the control for the sweep above: it must fire on
+// the text the prompts used to ship, and stay quiet on text that forbids it.
+func TestPatternKillsDetector(t *testing.T) {
+	fenced := func(s string) string { return "- text:\n  ```bash\n  " + s + "\n  ```\n" }
+	for name, body := range map[string]string{
+		"old template text":     "Kill by PID (`kill \"$PID\"`), or anchor the pattern to a path inside your own worktree: `pkill -f \"^{{.WorktreeDir}}/bin/pogod\"`.",
+		"old mayor/doctor text": fenced("BIN=$(ps -o comm= -p \"$PID\")\n  if [ -n \"$BIN\" ]; then\n    pkill -f \"^$BIN\" || echo \"matched nothing\"\n  fi"),
+		"pkill without flags":   fenced("pkill pogod"),
+		"killall":               fenced("killall -9 node"),
+		"bare line":             "Run this:\n\n    pkill -f \"^/x/bin/y\"\n",
+		"span across a wrap":    "run `pkill -f\n\"^/x/bin/y\"` now",
+		"pgrep piped":           fenced("pgrep -f x | xargs kill"),
+		"pgrep piped, wrapped":  fenced("pgrep -f x |\n    xargs kill -9"),
+		"pgrep substituted":     "`kill $(pgrep -f x)`",
+		"backtick substitution": fenced("kill `pgrep -f x`"),
+		"ps grep piped":         fenced("ps aux | grep x | awk '{print $2}' | xargs kill"),
+		"ps grep substituted":   fenced("kill -9 $(ps aux | grep x | awk '{print $2}')"),
+		"through a variable":    fenced("PID=\"$(pgrep -f x | head -1)\"\n  [ -n \"$PID\" ] && kill \"$PID\""),
+		"through a loop":        fenced("for p in $(pgrep -f x); do kill \"$p\"; done"),
+	} {
+		if len(patternKills(body)) == 0 {
+			t.Errorf("%s: not detected:\n%s", name, body)
 		}
 	}
-
-	// The two prompts that carried the defect now carry the replacement.
-	for _, path := range []string{"prompts/mayor.md", "prompts/crew/doctor.md"} {
-		data, err := defaultPrompts.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		body := string(data)
-
-		for _, want := range []string{
-			// Derived, not asserted.
-			`ps -o comm= -p "$PID"`,
-			// The guard, and the reason it exists.
-			`[ -n "$BIN" ]`,
-			`"^"`,
-			// The ancestor exclusion — the half that makes any literal useless.
-			"ancestors",
-			"`-a`",
-			// A no-match is not evidence of a kill.
-			"returns 1 when it matched nothing",
-			// Linux is answered rather than assumed: `ps -o comm=` there is the
-			// short name, not a path, so the recipe would be wrong aimed at it.
-			`readlink /proc/"$PID"/exe`,
-		} {
-			if !strings.Contains(body, want) {
-				t.Errorf("%s: missing kill-anchor guidance %q (mg-ce2c)", path, want)
-			}
-		}
-
-		// The surrounding warning is load-bearing and must survive the edit: an
-		// unanchored `pkill -f "sleep 600"` has previously killed the fleet's
-		// mail pollers, which idle in exactly that command.
-		for _, keep := range []string{
-			`pkill -f "sleep 600"`,
-			`kill "$PID"`,
-			"pogo agent stop <name>",
-		} {
-			if !strings.Contains(body, keep) {
-				t.Errorf("%s: dropped %q from the unanchored-pkill warning; that paragraph is why the fleet's pollers are still alive (mg-ce2c)", path, keep)
-			}
+	for name, body := range map[string]string{
+		"the rule":               "No `pkill`, and no `pgrep` or `ps | grep` whose output goes to `kill`.",
+		"forbids pkill -f":       "**Never run `pkill -f`.** `pkill -f` matches every process on the machine.",
+		"prose":                  "pkill matches processes you did not start, so never pkill anything.",
+		"comment in a fence":     fenced("kill \"$PID\"   # never pkill -f x"),
+		"kill by noted pid":      fenced("[ \"$(ps -o lstart= -p \"$PID\")\" = \"$(cat \"$NOTE\")\" ] && kill \"$PID\""),
+		"trapped cleanup":        "`jobs -p | xargs kill` kills nothing; use `trap 'kill \"${PIDS[@]}\"' EXIT`",
+		"pgrep that only reads":  fenced("PID=\"$(pgrep -ax pogod | head -1)\"\n  ps eww \"$PID\""),
+		"separate blocks differ": fenced("PID=$(pgrep x)\n  ps \"$PID\"") + "\n" + fenced("PID=$!\n  kill \"$PID\""),
+	} {
+		if got := patternKills(body); len(got) != 0 {
+			t.Errorf("%s: false alarm on %q", name, got)
 		}
 	}
 }
@@ -6603,7 +6717,7 @@ func TestPromptsDoNotAnchorAKillToAHardcodedBinaryPath(t *testing.T) {
 // only the substitution half leaves them reading an empty `pgrep` as a dead
 // daemon. The replacement instrument is pinned too, because a bare prohibition
 // with nothing to do instead gets ignored under time pressure — the same lesson
-// the pkill ban above is written from.
+// the kill rule above is written from.
 //
 // A THIRD CLAUSE — THE SIBLINGS — IS PINNED AS OF mg-fb1c, and it is the half
 // that explains why the two above were not enough. The ancestor mechanism was
@@ -6679,10 +6793,9 @@ func TestShippedPromptsWarnPgrepIsNotALivenessInstrument(t *testing.T) {
 	// The rule applied to the whole corpus, not just the eight prompts above: any
 	// prompt that shows a `$(pgrep ...)` capture must ship the empty-guard with
 	// it. Unguarded, the substitution vanishes and the surrounding command
-	// answers a different question at exit 0 — which is the entire ticket. This
-	// is the same shape as the `pkill -f "^$BIN"` / `[ -n "$BIN" ]` pairing
-	// asserted above, and it is a sweep because the next prompt to grow one of
-	// these will not be one of the eight.
+	// answers a different question at exit 0 — which is the entire ticket. It is
+	// a sweep because the next prompt to grow one of these will not be one of
+	// the eight.
 	var entries []string
 	if err := fs.WalkDir(defaultPrompts, "prompts", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {

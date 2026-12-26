@@ -83,6 +83,14 @@ is the curated, human-readable summary kept in sync at each release cut.
   trust dialog whatever its row says, and reports the agent with the advice to
   start it in a folder of its own.
 
+- **The agent prompts teach killing by PID only (mg-4d242).** Eight shipped
+  prompts offered `pkill -f` with a pattern anchored to a path. A path does not
+  say who started a process, so that could stop another agent's work. They now
+  share one shorter rule: note the pid and start time of what you start, compare
+  the start time before the kill, and without a noted pid stop nothing. A test
+  fails if any shipped prompt gives a `pkill` command or feeds `pgrep` output to
+  `kill`.
+
 ## [0.14.0] - 2026-12-12
 
 ### Added
