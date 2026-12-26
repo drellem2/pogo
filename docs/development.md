@@ -243,6 +243,10 @@ POGO_E2E_KEEP=1 scripts/test-e2e.sh  # leave the sandbox dir on disk to inspect
 POGO_E2E_PORT=20000 scripts/test-e2e.sh
 ```
 
+Two copies can run at once: each reserves its own port and, on exit, stops only
+the processes it started, by pid (`scripts/lib/run-pids.sh`). Do not add a
+`pkill -f` to a test script; it reaches every other run on the machine.
+
 The test is also wrapped as a Go test, skipped by default so it doesn't slow
 `go test ./...`. To run it through the Go toolchain:
 
