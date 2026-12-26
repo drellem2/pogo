@@ -252,6 +252,17 @@ func TestShippedPromptsTeachKillByPIDOnly(t *testing.T) {
 			}
 		}
 	}
+
+	// doctor acts on what check-orphans reports: pids it did not note itself.
+	// Its exception sits beside the shared rule, so the rule stays identical.
+	doctor, err := defaultPrompts.ReadFile("prompts/crew/doctor.md")
+	if err != nil {
+		t.Fatalf("read embedded doctor.md: %v", err)
+	}
+	const exception = "- **The one exception to that rule is a pid that `pogo check-orphans` names.** Re-check that its owner is gone"
+	if !strings.Contains(string(doctor), killRule(string(doctor))+"\n"+exception) {
+		t.Errorf("crew/doctor.md: the check-orphans exception must follow the kill rule directly; without it the rule forbids the job check-orphans gives doctor")
+	}
 }
 
 // TestShippedTemplatesRequireTrappedCleanup guards the rule that background work
